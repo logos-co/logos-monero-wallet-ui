@@ -48,6 +48,17 @@
           "description": "The amount in XMR, a decimal with at most 12 places, such as \"0.0005\""
         }
       ]
+    },
+    {
+      "intent": "monero.wallet.review_send",
+      "params": [
+        {
+          "name": "requestId",
+          "type": "string",
+          "required": true,
+          "description": "A send the requester prepared with monero_wallet_backend.prepare_send; the person reviews its preview here and decides. Answers {requestId, txids} once broadcast."
+        }
+      ]
     }
   ],
   "uses": [
