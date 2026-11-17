@@ -84,6 +84,16 @@ It **uses** `monero.node.configure`: the node sheet's **Open Monero Node…** ha
 app that runs the local node (`monerod_ui`). It also **uses** `tor.manage`: **Manage Tor…**, beside
 the Tor that comes with Logos, hands off to the Tor app.
 
+## Backend
+
+The backend runs as the core module `monero_wallet_ui_backend` (`"backend": "module"`), not in
+ui-host, and only this app's view may call it. `monero_wallet_backend` takes
+that backend as its custodian and approver (open, create, restore, Use Tor for, broadcast,
+close…); a release that still names `monero_wallet_ui` refuses those calls as `not authorized`.
+
+`nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a restricted core module
+(`backend-module.mjs`).
+
 ## Networks
 
 The network chip in the title row shows the network and its state ("stagenet · Over Tor",

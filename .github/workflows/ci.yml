@@ -8,7 +8,9 @@ name: CI
 #
 # The design system is not a flake input — it is static-linked into the host binary, so this
 # module declares nothing — but its SOURCE decides whether `import Logos.Controls` resolves and
-# which Theme tokens exist, so it is checked out beside the repo for the QML jobs.
+# which Theme tokens exist, so it is checked out beside the repo for the QML jobs, twice: at the
+# revision Basecamp master ships, and at Basecamp 0.4.0's (b632215), the oldest Basecamp the view
+# supports.
 
 on:
   pull_request:
@@ -86,25 +88,33 @@ jobs:
           echo "NO_SECRET_PROP"
 
   qml:
-    name: qmllint + load
+    name: qmllint + load (design system ${{ matrix.ds }})
     environment: ${{ github.ref == 'refs/heads/main' && 'public-cache' || '' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Basecamp master's, and Basecamp 0.4.0's, the oldest Basecamp the view supports.
+        ds: [basecamp-master, b632215a4d0574bbe98ce901d423709daf1de404]
     steps:
       - uses: actions/checkout@v4
         with:
           path: logos-monero-wallet-ui
 
       # The design system's source decides whether `import Logos.Controls` resolves.
-      - name: Find the design system Basecamp ships, and the logos-nix the builder pins
+      - name: Find the design-system revision, and the logos-nix the builder pins
         id: ds
         working-directory: logos-monero-wallet-ui
         shell: bash
         run: |
           set -euo pipefail
           # The builder pins no design system; Basecamp's draws the view, so the gates use that one.
-          rev=$(curl -fsSL https://raw.githubusercontent.com/logos-co/logos-basecamp/master/flake.lock \
-                | jq -r '.nodes as $n | $n[$n[.root].inputs["logos-design-system"]].locked.rev')
-          [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no design-system pin in Basecamp's flake.lock ($rev)"; exit 1; }
+          rev=${{ matrix.ds }}
+          if [ "$rev" = basecamp-master ]; then
+            rev=$(curl -fsSL https://raw.githubusercontent.com/logos-co/logos-basecamp/master/flake.lock \
+                  | jq -r '.nodes as $n | $n[$n[.root].inputs["logos-design-system"]].locked.rev')
+          fi
+          [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no design-system revision ($rev)"; exit 1; }
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
           # Qt comes from the logos-nix the builder pins, as in the build; never the runner's nixpkgs.
           nix=$(jq -r '.nodes as $n | ($n[.root].inputs["logos-module-builder"]) as $b
@@ -176,7 +186,9 @@ jobs:
             # load is a typo the view would carry into the app, where it costs a whole panel
             # and one qWarning. (The two Connections notices about onViewModuleReadyChanged /
             # onIntentRequested are the same absence: their target IS `logos`.)
-            if grep "ReferenceError" /tmp/qml.log | grep -v "logos is not defined"; then
+            # ItemSizing is a C++ type of the design system (its tab bar measures tabs with it): Basecamp
+            # registers it, a checkout of the design system'"'"'s source cannot.
+            if grep "ReferenceError" /tmp/qml.log | grep -v "logos is not defined" | grep -v "ReferenceError: ItemSizing is not defined"; then
               echo "::error::unexpected ReferenceError above"; exit 1
             fi'
 
@@ -192,6 +204,8 @@ jobs:
             status=$?
             cat /tmp/states.log
             grep -q "STATES-OK" /tmp/states.log || { echo "::error::state test failed (exit $status)"; exit 1; }
-            if grep -qE "Cannot assign|Unable to assign|TypeError|ReferenceError" /tmp/states.log; then
+            # ItemSizing: as in Gate B.
+            if grep -E "Cannot assign|Unable to assign|TypeError|ReferenceError|Binding loop" /tmp/states.log \
+                 | grep -v "ReferenceError: ItemSizing is not defined"; then
               echo "::error::QML errors while driving the states"; exit 1
             fi'

@@ -7,7 +7,7 @@
 #include <QTimer>
 
 #include "rep_monero_wallet_ui_source.h"
-#include "logos_ui_plugin_context.h"
+#include "logos_module_context.h"
 
 // The Monero wallet backend. Every backend-module call is made here over the generated typed
 // client; the QML half renders and collects the password.
@@ -17,7 +17,7 @@
 // password) to settlement, and m_sendPoll follows a send. Secrets are SLOT arguments and SLOT
 // return values — never published as properties, never logged.
 class MoneroWalletUiBackend : public MoneroWalletUiSimpleSource,
-                              public LogosUiPluginContext
+                              public LogosModuleContext
 {
 public:
     void refresh() override;
