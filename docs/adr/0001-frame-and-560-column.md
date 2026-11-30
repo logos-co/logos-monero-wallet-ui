@@ -1,0 +1,17 @@
+# ADR-0001: Frame: title row and a 560 column
+
+- Status: Proposed
+- Date: 2026-11-30
+- Scope: `monero_wallet_ui` (QML only)
+
+## Context
+
+The view ran full width with a plain "Monero" heading, then "No wallet open" and a second "Wallets" heading. The Bitcoin (#33), Ethereum (#44), Keys (#34), Keycard and Signer apps share one frame: a title with help and a line under it, content capped and centred at 560.
+
+## Decision
+
+Title row "Monero Wallet" with a help button and one line under it; the whole content column capped at 560 and centred (`width: Math.min(560, parent.width - 32)`). The extra headings go.
+
+## Consequences
+
+The wallet reads as part of the same family. A phone-width window gets the full width minus 16 px margins.

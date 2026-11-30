@@ -53,8 +53,9 @@ the Tor that comes with Logos, hands off to the Tor app.
 
 ## Networks
 
-The network picker in the header selects the network; it is enabled only while no wallet is open,
-opening or closing. The Wallets screen lists wallets for the selected network. Select Stagenet to
+The network chip in the title row shows the network and its state ("stagenet · Over Tor",
+"stagenet · Catching up 99%"); it opens the **Network** sheet, whose picker selects the network. The
+picker is enabled only while no wallet is open, opening or closing. The Wallets screen lists wallets for the selected network. Select Stagenet to
 open a Stagenet wallet; opening it by name while Mainnet is selected is refused. Unverified wallet
 files remain visible until the engine checks their network when opened. The picker and Settings show
 the open wallet's network.
@@ -104,16 +105,18 @@ there is no "Use it" or "Connect to".
     connect without Tor.
 - **Done** stores the choice on screen if it changed, then closes Node; a refused save shows on
   the Wallets screen. A hidden field sends what is stored, never its edits, and never blocks Done: In Logos keeps the stored remote half, and an empty own Tor matters only
-  while Which Tor shows. The sheet is read-only, with "Close your open accounts to change this.",
+  while Which Tor shows. The sheet is read-only, with "Close the wallet to change this.",
   while a wallet is open, opening or closing. Settings shows the stored choice in the sheet's shape, read-only.
-- **Node first, per network:** while the node says `torUseChosen: false` for the active network, the
-  Wallets screen shows "Set up Node for stagenet" with **Open Node**, and Create, Restore and Open
-  wait: the first time each network is used. Node then says the choice isn't saved yet and its
-  button reads **Save**: it stores the checked Use Tor for, the node's current `torUse` (a fresh
+- **One question first, per network:** while the node says `torUseChosen: false` for the active
+  network, the Wallets screen asks "Connect to stagenet" with **Use recommended** (one tap: Only what
+  identifies you, or Everything when that is stored) and **Customise…** (the Network sheet); Add wallet
+  waits until then. An install that connected directly before is told so, in both places. In the
+  sheet the choice isn't saved yet and its button reads **Save**: it stores the checked Use Tor for, the node's current `torUse` (a fresh
   install's Only what identifies you, or an existing install's routing, so a first save never
   weakens it), then the node on screen, and closes. Picking another mode saves it at once. A
   refusal shows in the sheet, which stays open. A backend without `tor_use` never asks.
-- **An open wallet** shows its route: catching up directly, waiting for Tor, or over Tor. While it
+- **An open wallet** shows its route in the network chip; catching up directly and waiting for Tor
+  also get a line under the title, since they hold sends back. While it
   catches up or waits, Send says "You can send once the wallet has moved to Tor." and
   Review is off; the backend refuses `prepare_send` with `waiting_for_tor` either way.
 

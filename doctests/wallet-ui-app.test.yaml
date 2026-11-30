@@ -62,19 +62,19 @@ sections:
           qt_mcp: "result-mcp"
           launch_timeout: 600
           tests:
-            - name: "A fresh install leads to Node before any wallet"
+            - name: "A fresh install asks one thing first: the recommended setup, or Customise"
               # With `timeout`, expect_property polls; a text wait would match hidden items.
               action: expect_property
               find_by: "objectName"
-              find_value: "nodeSetupNotice"
+              find_value: "quickSetup"
               property: "visible"
               value: true
               timeout: 30000
               screenshot: "wallet-ui-node-setup.png"
-            - name: "Open Node from the notice"
+            - name: "Customise opens the Network sheet"
               action: call_method
               find_by: "objectName"
-              find_value: "nodeSetupButton"
+              find_value: "quickSetupCustomise"
               method: "clicked"
               args: []
             - name: "Node opens, not saved yet"
@@ -102,10 +102,10 @@ sections:
               find_value: "moneroWalletRoot"
               method: "closeSheets"
               args: []
-            - name: "The notice is gone from the Wallets screen"
+            - name: "The question is gone from the Wallets screen"
               action: expect_property
               find_by: "objectName"
-              find_value: "nodeSetupNotice"
+              find_value: "quickSetup"
               property: "visible"
               value: false
               timeout: 30000
@@ -332,7 +332,7 @@ sections:
             - name: "Allow the completed close job to reach the UI poller"
               action: sleep
               ms: 1500
-            - name: "The network picker in the header is enabled after closing"
+            - name: "The network picker (in the Network sheet) is enabled after closing"
               action: expect_property
               find_value: "networkPicker"
               property: "enabled"
@@ -343,7 +343,7 @@ sections:
               find_value: "moneroWalletRoot"
               method: "selectNetwork"
               args: ["mainnet"]
-            - name: "The header shows Mainnet"
+            - name: "The network picker shows Mainnet"
               action: expect_property
               find_value: "networkPicker"
               property: "displayText"
@@ -356,10 +356,10 @@ sections:
               property: "torUseNetwork"
               value: "mainnet"
               timeout: 15000
-            - name: "Each network has its own setting: open Node on Mainnet"
+            - name: "Each network has its own setting: the network chip opens the Network sheet on Mainnet"
               action: call_method
               find_by: "objectName"
-              find_value: "nodeSettingsButton"
+              find_value: "networkChip"
               method: "clicked"
               args: []
             - name: "Nothing again on Mainnet"
@@ -369,10 +369,10 @@ sections:
               find_value: "torUse_none"
               method: "clicked"
               args: []
-            - name: "Mainnet has it chosen, so no notice"
+            - name: "Mainnet has it chosen, so no question"
               action: expect_property
               find_by: "objectName"
-              find_value: "nodeSetupNotice"
+              find_value: "quickSetup"
               property: "visible"
               value: false
               timeout: 30000
@@ -392,7 +392,7 @@ sections:
               action: wait_for
               texts: ["No wallets on mainnet yet"]
               timeout: 15000
-            - name: "The header still shows Mainnet with no wallet open"
+            - name: "The network picker still shows Mainnet with no wallet open"
               action: expect_property
               find_value: "networkPicker"
               property: "displayText"
