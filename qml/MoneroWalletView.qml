@@ -1676,7 +1676,7 @@ Item {
                     // ---- Node: the Node sheet's shape, read-only ----
                     // wallet2 binds its node at the open and saves are refused while one is open, so this
                     // shows the stored choice; the sheet on the Wallets screen changes it.
-                    LogosText { text: "Network and node"; font.pixelSize: 16 }
+                    LogosText { text: "Network and node"; font.pixelSize: 16; Layout.topMargin: Theme.spacing.large }
                     ColumnLayout {
                         id: settingsNode
                         objectName: "settingsNodePane"
