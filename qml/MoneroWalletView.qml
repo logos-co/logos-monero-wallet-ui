@@ -854,9 +854,10 @@ Item {
                 implicitHeight: 28
                 implicitWidth: pillRow.implicitWidth + 16
                 radius: height / 2
-                color: "transparent"
+                // Hovering the close icon lights the whole pill, so it reads as "close this wallet".
+                color: pillClose.isActive ? Theme.palette.surface : "transparent"
                 border.width: 1
-                border.color: Theme.palette.border
+                border.color: pillClose.isActive ? Theme.palette.textTertiary : Theme.palette.border
                 ToolTip.text: root.walletLabel !== "" ? root.walletLabel : "The open wallet"
                 ToolTip.visible: pillHover.hovered && root.walletOpen
                 ToolTip.delay: 400
@@ -870,10 +871,12 @@ Item {
                                 text: root.status.state === "opening" ? "Opening…" : root.status.state === "closing" ? "Closing…"
                                       : root.elideName(root.status.wallet || "") }
                     LogosIconButton {
+                        id: pillClose
                         objectName: "closeWalletButton"
                         visible: root.walletOpen
                         flat: true; size: 22; iconSize: 12
                         iconSource: LogosIcons.close
+                        iconColor: isActive ? Theme.palette.text : Theme.palette.textTertiary
                         enabled: root.ready && !root.busy
                         Accessible.name: "Close wallet " + (root.status.wallet || "")
                         ToolTip.text: "Close wallet"; ToolTip.visible: hovered; ToolTip.delay: 400
