@@ -234,7 +234,7 @@ Item {
         function (v) {
             expect("an older backend: no question", shown("quickSetup") + " " + shown("walletsPage"), "false true")
             expect("the title's line says what the app is", prop("walletSubtitle", "text"), "Private payments: hold, send and receive Monero.")
-            expect("...no wallet menu with nothing open", shown("walletMenuButton"), false)
+            expect("...no wallet pill with nothing open", shown("walletPill"), false)
             expect("...and no choice in the node sheet", v.torUse, "")
             tor({ torUse: "identifying", torUseChosen: false })
             fake.statusJson = JSON.stringify({ state: "opening" })
@@ -503,8 +503,8 @@ Item {
         function (v) {
             expect("on Tor: the chip says it, no extra line", [prop("networkChip", "text"), shown("torRouteLine")], ["stagenet · Over Tor", false])
             expect("...its detail names the Tor node", v.chipDetail().indexOf("over Tor · 900ms") > 0, true)
-            expect("...the open wallet in its own menu, not under the title", [prop("walletMenuButton", "text"), shown("walletMenuButton"),
-                   prop("walletSubtitle", "text")], ["w  ▾", true, "Private payments: hold, send and receive Monero."])
+            expect("...the open wallet as a pill, not under the title", [prop("walletPillName", "text"), shown("walletPill"),
+                   prop("walletSubtitle", "text")], ["w", true, "Private payments: hold, send and receive Monero."])
             expect("...sends open", shown("sendWaitNote") + " " + prop("reviewButton", "enabled"), "false true")
             expect("a node that isn't holding payments: no notice", shown("nodeHoldsSendsNotice"), false)
             fake.sendStatusJson = JSON.stringify({ state: "sent", txids: "ab12" })
@@ -621,6 +621,7 @@ Item {
                    ["Main address", "Muster · share", "Address 3"])
             fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: true, synchronized: true })
             v.selectTab(2)
+            v.openSheet("addresses")
             v.createAddress("for Ann")
         },
         function (v) {
@@ -638,6 +639,8 @@ Item {
         },
         function (v) {
             expect("...until the label is in", v.savingLabelIndex, -1)
+            expect("Receive picks addresses from a dropdown; the list is in its own sheet", [shown("addressPicker"), shown("manageAddressesSheet")], [true, true])
+            v.closeSheets()
             fake.statusJson = JSON.stringify({ state: "no_wallet" })
             setText("createLabelField", "left over")
             v.openSheet("create")
@@ -645,6 +648,31 @@ Item {
         function (v) {
             expect("Create starts with an empty description", prop("createLabelField", "text"), "")
             v.closeSheets()
+            fake.lastError = "open: something old"
+            v.openWalletNamed("test")
+        },
+        function (v) {
+            expect("a sheet hides the page's error line", shown("errorLine"), false)
+            fake.lastError = ""
+            find(view.item, "openPasswordField", 0).text = "nope"
+            click("openButton")
+        },
+        function (v) {
+            expect("Open waits in its sheet", [shown("openWalletSheet"), v.sheetJob, prop("openButton", "text")], [true, "open", "Opening…"])
+            fake.lastJobJson = JSON.stringify({ kind: "open", state: "failed", error: "invalid password" })
+        },
+        function (v) {
+            expect("...and shows the failure there, in words", [shown("openWalletSheet"), prop("openSheetError", "text"), v.sheetJob],
+                   [true, "Wrong password. Try again.", ""])
+            click("openButton")
+        },
+        function (v) {
+            fake.lastJobJson = JSON.stringify({ kind: "open", state: "done", error: "" })
+        },
+        function (v) {
+            expect("a job that succeeds closes its sheet", [shown("openWalletSheet"), v.sheetError], [false, ""])
+            expect("friendly errors", [v.friendlyError("create: wallet already exists"), v.friendlyError("restore: invalid seed"), v.friendlyError("open: disk full")],
+                   ["A wallet with this name already exists. Choose another name.", "That recovery phrase isn't valid. Check the 25 words.", "Disk full"])
         }
     ]
     property int step: 0

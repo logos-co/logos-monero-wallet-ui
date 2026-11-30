@@ -14,3 +14,4 @@ Dogfooded on Basecamp 0.4.0-rc.3, stagenet, 2026-11-30, and compared with the wa
 - [ADR-0010: Network sheet: one recommendation, the node's state, plain words](0010-network-sheet.md)
 - [ADR-0011: Use Tor for: say it was saved; your own Tor behind a link](0011-tor-saved-and-advanced.md)
 - [ADR-0012: Activity: a card per payment](0012-activity.md)
+- [ADR-0013: One error, one place](0013-one-error-one-place.md)

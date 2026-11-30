@@ -313,15 +313,15 @@ sections:
               property: "visible"
               value: true
               screenshot: "wallet-ui-receive.png"
-            - name: "...and the open wallet's menu is on the chrome, not buried in Settings"
+            - name: "...and the open wallet pill, with its close icon, is on the chrome"
               # The user's report: closing was four clicks into the Settings tab. It is a
               # session action, so it lives in the wallet's own menu, visible from every tab.
               action: expect_property
               find_by: "objectName"
-              find_value: "walletMenuButton"
+              find_value: "walletPill"
               property: "visible"
               value: true
-            - name: "Close the Stagenet wallet before changing networks (Close wallet in the wallet menu)"
+            - name: "Close the Stagenet wallet before changing networks (the close icon on the wallet pill)"
               action: call_method
               find_by: "objectName"
               find_value: "closeWalletButton"

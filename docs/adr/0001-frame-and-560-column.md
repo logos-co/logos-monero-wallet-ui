@@ -19,3 +19,5 @@ The wallet reads as part of the same family. A phone-width window gets the full 
 ## Revised after the walk-through (2026-11-30)
 
 The title row spans the window, as in the Bitcoin wallet; only the content under it (tabs, notices, the Wallets screen) is capped and centred at 560 (`Layout.maximumWidth`). On a phone-width window (< 480) the chip and the wallet menu move to a row under the title.
+
+Second pass: the tab bar spans the window too. Each tab's scroll area is full width and centres a 560 column inside it, as in the Bitcoin wallet, so the scroll bar sits at the window's edge instead of over the cards; Activity's cards are centred the same way.
