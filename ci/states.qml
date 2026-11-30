@@ -2,7 +2,7 @@ import QtQuick
 
 // Drives the view through its node and Tor states against a fake backend: the first-run choice, the
 // node sheet's own node or public sources, what Save stores for each, and an open wallet's route.
-// Also the intents other apps raise at it (monero.wallet.send).
+// Also the intents other apps raise at it (monero.wallet.send, monero.wallet.review_send).
 // Prints STATES-OK, or STATES-FAIL with the cases that disagree.
 Item {
     id: scene
@@ -93,8 +93,23 @@ Item {
         function setReceiveAmount(a) {}
         function setSubaddressLabel(i, l) {}
         function confirmSend() {}
-        function cancelSend() {}
-        function dismissSend() {}
+        function cancelSend() { note("cancelSend", []); dismissSend() }
+        function dismissSend() { sendRequestId = ""; sendStatusJson = "{}"; sendError = "" }
+        // reviewSend adopts a send another module prepared, as the backend does: the id first, then
+        // the verdict ("" adopted). `reviewAdopts` false is a request the backend does not know;
+        // `recordedRequester` is who the backend says called prepare_send ("" on an older backend).
+        property bool reviewAdopts: true
+        property string recordedRequester: "muster"
+        function reviewSend(id, by) {
+            note("reviewSend", [id, by])
+            if (!reviewAdopts) return "unknown request"
+            if (recordedRequester !== "" && by !== recordedRequester) return "not your request"
+            sendRequestId = id
+            var st = { state: "previewed", preview: { destination: "5BBB", amountXmr: "0.25", feeXmr: "0.0001", totalXmr: "0.2501" } }
+            if (recordedRequester !== "") st.requester = recordedRequester
+            sendStatusJson = JSON.stringify(st)
+            return ""
+        }
         function addressValid(a) { return true }
         function formatXmr(a) { return a }
     }
@@ -153,10 +168,21 @@ Item {
             if (logos.responses[i].id === id) return [logos.responses[i].ok, logos.responses[i].error]
         return "<no answer to " + id + ">"
     }
+    function answerResult(id) {
+        for (var i = logos.responses.length - 1; i >= 0; i--)
+            if (logos.responses[i].id === id) return logos.responses[i].result
+        return null
+    }
     function walletOpen(extra) {
         var o = { state: "ready", wallet: "w", network: "stagenet", route: "direct", torUse: "none", connected: true }
         for (var k in (extra || {})) o[k] = extra[k]
         fake.statusJson = JSON.stringify(o)
+    }
+    function sendState(st, extra) {
+        var o = JSON.parse(fake.sendStatusJson || "{}")
+        o.state = st
+        for (var k in (extra || {})) o[k] = extra[k]
+        fake.sendStatusJson = JSON.stringify(o)
     }
     readonly property string payTo: "5" + "A".repeat(94)
 
@@ -650,6 +676,104 @@ Item {
         function (v) {
             expect("a network change drops a held fill", v.pendingSend, null)
             fake.networksJson = JSON.stringify({ networks: ["mainnet", "stagenet"], active: "stagenet" })
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        // ---- monero.wallet.review_send: another module hands over a send it prepared ----
+        function (v) {
+            raise("rv1", "monero.wallet.review_send", { requestId: "s9" })
+            expect("review: no wallet open", answer("rv1"), [false, "no wallet open"])
+            walletOpen()
+        },
+        function (v) {
+            setText("sendAddressField", "mine"); setText("sendAmountField", "1")
+            raise("rv2", "monero.wallet.review_send", { requestId: 7 })
+            fake.reviewAdopts = false
+            raise("rv3", "monero.wallet.review_send", { requestId: "s9" })
+            expect("review: a non-string id is a bad request, an unknown one is refused",
+                   [answer("rv2"), answer("rv3")], [[false, "bad_request"], [false, "unknown request"]])
+            fake.reviewAdopts = true
+            raise("rv3b", "monero.wallet.review_send", { requestId: "s2" }, "intruder")
+            expect("review: another module's send is refused", [answer("rv3b"), fake.sendRequestId], [[false, "not your request"], ""])
+            raise("rv4", "monero.wallet.review_send", { requestId: "s2" })
+        },
+        function (v) {
+            expect("...a refusal frees the slot: the next one is adopted", [v.reviewSendId, v.page, answer("rv4")], ["s2", 1, "<no answer to rv4>"])
+            expect("...the sheet names who prepared it, from the backend's record", [shown("reviewRequester"), prop("reviewRequester", "text").indexOf("Prepared by muster.") === 0],
+                   [true, true])
+            expect("...and the form is hidden", ["sendAddressField", "sendAmountField", "priorityRow", "reviewButton"].map(shown), [false, false, false, false])
+            expect("...the sheet shows what is being approved", prop("previewAmount", "text"), "Amount: 0.25 XMR")
+            raise("rv5", "monero.wallet.review_send", { requestId: "s3" })
+            expect("...a second one meanwhile is busy", answer("rv5"), [false, "busy"])
+            sendState("sent", { txids: "ab12,cd34" })
+        },
+        function (v) {
+            expect("broadcast: answered with the txids string", [answer("rv4"), answerResult("rv4")], [[true, ""], { requestId: "s2", txids: "ab12,cd34" }])
+            expect("...the sheet stays attributed until Done", [shown("reviewRequester"), shown("sendAddressField")], [true, false])
+            click("sendDismissButton")
+        },
+        function (v) {
+            expect("Done: the form is back, with what the person had typed", [shown("sendAddressField"), prop("sendAddressField", "text"),
+                   prop("sendAmountField", "text"), shown("reviewRequester")], [true, "mine", "1", false])
+            raise("rv6", "monero.wallet.review_send", { requestId: "s3" })
+        },
+        function (v) {
+            click("sendDismissButton")   // Cancel, on a live send
+        },
+        function (v) {
+            expect("cancelled", [answer("rv6"), !!fake.last("cancelSend")], [[false, "cancelled"], true])
+            raise("rv7", "monero.wallet.review_send", { requestId: "s4" })
+            sendState("committing")
+        },
+        function (v) {
+            sendState("unknown", { error: "the wallet engine could not be reached" })
+        },
+        function (v) {
+            expect("an unknown outcome answers unknown", answer("rv7"), [false, "unknown"])
+            fake.dismissSend()
+        },
+        function (v) {
+            raise("rv8", "monero.wallet.review_send", { requestId: "s5" })
+            sendState("committing")
+        },
+        function (v) {
+            fake.sendError = "unknown requestId"
+        },
+        function (v) {
+            expect("the backend forgets a send mid-broadcast: unknown", answer("rv8"), [false, "unknown"])
+            fake.dismissSend()
+        },
+        function (v) {
+            raise("rv9", "monero.wallet.review_send", { requestId: "s6" })
+            fake.sendError = "unknown requestId"
+        },
+        function (v) {
+            expect("...before it: an error, not a hang", answer("rv9"), [false, "the wallet backend no longer knows this send"])
+            fake.dismissSend()
+        },
+        function (v) {
+            raise("rv10", "monero.wallet.review_send", { requestId: "s7" })
+            sendState("failed", { error: "preview expired" })
+        },
+        function (v) {
+            expect("a failure answers the backend's error", answer("rv10"), [false, "preview expired"])
+            fake.dismissSend()
+        },
+        function (v) {
+            raise("rv11", "monero.wallet.review_send", { requestId: "s8" })
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) {
+            expect("closing the wallet declines it", answer("rv11"), [false, "cancelled"])
+            fake.dismissSend()
+            walletOpen()
+            fake.recordedRequester = ""
+        },
+        function (v) {
+            raise("rv12", "monero.wallet.review_send", { requestId: "s9" }, "someone")
+            expect("an older backend records no requester: adopted, and said so", [v.reviewSendId,
+                   prop("reviewRequester", "text").indexOf("Sent here for review by someone.") === 0], ["s9", true])
+            click("sendDismissButton")
+            fake.recordedRequester = "muster"
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         }
     ]
