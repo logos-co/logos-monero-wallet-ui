@@ -263,11 +263,12 @@ sections:
               action: click
               target: "Create wallet"
             - name: "The wallet opens — same app, no hop to a separate keys surface"
-              # `wait_for` polls and matches text by EQUALITY, so the anchor has to be a string
-              # that is both stable and only true once this wallet is open. The status line and
-              # the sync chip both carry a live height and percentage, so neither can be one.
-              action: wait_for
-              texts: ["Wallet: doctest"]
+              # `walletPillName` says "Opening…" until the wallet is open, then its name.
+              action: expect_property
+              find_by: "objectName"
+              find_value: "walletPillName"
+              property: "text"
+              value: "doctest"
               timeout: 60000
               screenshot: "wallet-ui-open.png"
             - name: "Creating dismissed its sheet — no stale form left over the open wallet"
@@ -392,7 +393,7 @@ sections:
               timeout: 30000
             - name: "Mainnet has no Stagenet wallet to open"
               action: wait_for
-              texts: ["No wallets on mainnet yet"]
+              texts: ["No wallets on mainnet yet. Add one to start."]
               timeout: 15000
             - name: "The network picker still shows Mainnet with no wallet open"
               action: expect_property
@@ -424,7 +425,7 @@ sections:
               find_value: "openButton"
             - name: "The backend refuses the wrong network before opening"
               action: wait_for
-              texts: ["open: This wallet belongs to stagenet. Select stagenet before opening it."]
+              texts: ["This wallet belongs to stagenet. Select stagenet before opening it."]
               timeout: 15000
             - name: "The Stagenet balance is never shown under Mainnet"
               action: expect_property
@@ -459,8 +460,11 @@ sections:
               action: click_object
               find_value: "openButton"
             - name: "The wallet can still open on Stagenet after the refusal"
-              action: wait_for
-              texts: ["Wallet: doctest"]
+              action: expect_property
+              find_by: "objectName"
+              find_value: "walletPillName"
+              property: "text"
+              value: "doctest"
               timeout: 30000
             - name: "The header reports the open wallet's actual Stagenet network"
               action: expect_property
