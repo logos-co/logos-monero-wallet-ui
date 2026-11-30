@@ -515,6 +515,28 @@ Item {
     // so nothing lingers in a visible item.
     TextEdit { id: clipHelper; visible: false; width: 0; height: 0 }
 
+    // The receive QR: plain rectangles, one per run of dark modules. The sandbox refuses every URL import
+    // (data: URIs included) and a Canvas never receives paint() in this host. Literal black on white:
+    // a QR is a contrast target, not a themed surface.
+    component QrView: Rectangle {
+        id: qrv
+        property int size: 220
+        readonly property var qr: root.ready ? root.parseQr(backend.qrModulesJson) : null
+        readonly property int quiet: 2
+        readonly property int cell: qr ? Math.max(1, Math.floor(size / (qr.size + quiet * 2))) : 0
+        color: "#ffffff"
+        implicitWidth: qr ? cell * (qr.size + quiet * 2) : 0
+        implicitHeight: implicitWidth
+        Repeater {
+            model: qrv.qr ? root.qrRuns(qrv.qr) : []
+            Rectangle {
+                required property var modelData
+                x: (modelData[0] + qrv.quiet) * qrv.cell; y: (modelData[1] + qrv.quiet) * qrv.cell
+                width: modelData[2] * qrv.cell; height: qrv.cell; color: "#000000"
+            }
+        }
+    }
+
     // An "i" beside a choice; its dialog holds the explanation, one paragraph per line.
     component ChoiceInfo: LogosInfoButton {
         id: choiceInfo
@@ -671,7 +693,57 @@ Item {
     // A label another app wrote as "app:rest" (Muster writes "muster:share"): the app, and the rest.
     function appLabel(l) { var m = String(l || "").match(/^([a-z][a-z0-9_-]{1,31}):(.*)$/); return m ? m[1] : "" }
     function labelRest(l) { var a = root.appLabel(l); return a ? String(l).slice(a.length + 1) : String(l || "") }
+    // The address list as shown: the main address, then the newest first, so a new one is in view.
+    readonly property var receiveRows: {
+        var subs = root.receiveRead ? (receive.subaddresses || []).slice() : []
+        return subs.sort(function (x, y) { return x.index === 0 ? -1 : y.index === 0 ? 1 : y.index - x.index })
+    }
+    readonly property var selectedSub: {
+        var subs = root.receiveRead ? (receive.subaddresses || []) : []
+        for (var i = 0; i < subs.length; i++) if (subs[i].index === root.selectedIndex) return subs[i]
+        return ({})
+    }
+    function addressTitle(sub) {
+        if (!sub || sub.index === undefined) return ""
+        if (sub.index === 0) return "Main address" + (sub.label && sub.label !== "Primary account" ? " · " + sub.label : "")
+        var a = root.appLabel(sub.label)
+        return a !== "" ? root.appName(a) + " · " + root.labelRest(sub.label) : (sub.label || "Address " + sub.index)
+    }
+    // Creating an address and saving a label each take seconds in the engine: the list says so until
+    // the change shows in what the backend publishes, or 30 s pass.
+    property bool creatingAddress: false
+    property int createdFrom: 0
+    property int justCreated: -1
+    property int savingLabelIndex: -1
+    property string savingLabelText: ""
+    Timer { id: receiveWaitTimer; interval: 30000; onTriggered: { root.creatingAddress = false; root.savingLabelIndex = -1 } }
+    function createAddress(label) {
+        root.createdFrom = (receive.subaddresses || []).length
+        root.creatingAddress = true
+        receiveWaitTimer.restart()
+        backend.createSubaddress(label)
+    }
+    function saveLabel(index, text) {
+        root.labelIndex = -1
+        root.savingLabelIndex = index
+        root.savingLabelText = text
+        receiveWaitTimer.restart()
+        backend.setSubaddressLabel(index, text)
+    }
+    onReceiveChanged: {
+        var subs = root.receiveRead ? (receive.subaddresses || []) : []
+        if (root.creatingAddress && subs.length > root.createdFrom) {
+            root.creatingAddress = false
+            root.justCreated = subs[subs.length - 1].index
+        }
+        if (root.savingLabelIndex >= 0)
+            for (var i = 0; i < subs.length; i++)
+                if (subs[i].index === root.savingLabelIndex && (subs[i].label || "") === root.savingLabelText) root.savingLabelIndex = -1
+    }
     function appName(a) { return a ? a.charAt(0).toUpperCase() + a.slice(1) : "" }
+    function elideName(n) { return n.length > 20 ? n.slice(0, 19) + "…" : n }
+    // The open wallet's description, as typed at Create: kept in the backend's registry (ADR-0006).
+    readonly property string walletLabel: (status.meta && status.meta.label) ? String(status.meta.label) : ""
 
     // ---- first visit (ADR-0003) ----
     // An install from before "Use Tor for" keeps its routing, not chosen; direct is the one to point out.
@@ -724,24 +796,40 @@ Item {
                 ToolTip.delay: 400
                 Accessible.name: "Network: " + text
             }
-            // Monero has no account picker: closing is the way back to the wallet list, so it stays in
-            // the chrome (ADR-0005). Nothing is destroyed; the wallet file stays.
+            // The open wallet, where the other wallets put their account picker (ADR-0005): its name,
+            // and a menu with Close wallet, the way back to the list. Nothing is destroyed on close.
             LogosButton {
-                objectName: "closeWalletButton"
-                visible: root.walletOpen
-                enabled: root.ready && !root.busy
-                text: "Close wallet"
-                onClicked: { root.hideSecret(); backend.closeWallet() }
+                id: walletMenuButton
+                objectName: "walletMenuButton"
+                visible: root.walletOpen || root.status.state === "opening" || root.status.state === "closing"
+                enabled: root.ready && !root.busy && root.walletOpen
+                text: root.status.state === "opening" ? "Opening…" : root.status.state === "closing" ? "Closing…"
+                      : root.elideName(root.status.wallet || "") + "  ▾"
+                Accessible.name: "Wallet " + (root.status.wallet || "") + ", menu"
+                ToolTip.text: root.walletLabel !== "" ? root.walletLabel : "The open wallet"
+                ToolTip.visible: hovered && root.walletOpen
+                ToolTip.delay: 400
+                onClicked: walletMenu.popupUnder(walletMenuButton)
+                LogosMenu {
+                    id: walletMenu
+                    LogosMenuItem { objectName: "walletSettingsItem"; text: "Wallet settings"; onClicked: root.selectTab(4) }
+                    LogosMenuItem {
+                        objectName: "closeWalletButton"
+                        text: "Close wallet"
+                        enabled: root.ready && !root.busy
+                        onClicked: { root.hideSecret(); backend.closeWallet() }
+                    }
+                }
             }
             Item { visible: root.compact; Layout.fillWidth: true }
         }
     }
 
-    // The content column, capped and centred at 560 like the Bitcoin, Ethereum, Keycard and Signer apps (ADR-0001).
+    // The title row spans the window; the content under it is capped and centred at 560, like the
+    // Bitcoin, Ethereum, Keycard and Signer apps (ADR-0001).
+    readonly property int contentMax: 560
     ColumnLayout {
-        anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter
-        anchors.topMargin: 16; anchors.bottomMargin: 16
-        width: Math.min(560, parent.width - 32)
+        anchors.fill: parent; anchors.margins: 16
         spacing: 10
 
         // Top bar, as in the Bitcoin and Ethereum wallets: title, help and one line on the left; the
@@ -766,12 +854,9 @@ Item {
                     }
                     Item { Layout.fillWidth: true }
                 }
-                // The wallet's name is said here once while it is open (ADR-0005); user input, so PlainText.
-                LogosText { objectName: "walletSubtitle"; textFormat: Text.PlainText; color: Theme.palette.textSecondary
+                LogosText { objectName: "walletSubtitle"; color: Theme.palette.textSecondary
                             font.pixelSize: Theme.typography.secondaryText; Layout.fillWidth: true; elide: Text.ElideRight
-                            text: root.walletOpen ? "Wallet “" + (status.wallet || "") + "”"
-                                  : status.state === "opening" ? "Opening…" : status.state === "closing" ? "Closing…"
-                                  : "Your Monero wallets, payments and activity." }
+                            text: "Private payments: hold, send and receive Monero." }
             }
             // Wide: beside the title. Narrow (phone): on their own row under it (ADR-0001).
             Loader { active: !root.compact; visible: active; sourceComponent: headerActions; Layout.alignment: Qt.AlignVCenter }
@@ -779,11 +864,13 @@ Item {
         Loader { active: root.compact; visible: active; sourceComponent: headerActions; Layout.fillWidth: true }
 
         LogosText { objectName: "torRouteLine"; visible: root.walletOpen && text !== ""; text: root.routeLine(); textFormat: Text.PlainText
-                    wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.textSecondary }
+                    wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.textSecondary
+                    Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter }
 
         LogosNotice {
             objectName: "nodeHoldsSendsNotice"
             Layout.fillWidth: true
+            Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter
             shown: root.ready && root.nodeHoldsSends
             title: "Your node is waiting for Tor"
             // The Monero Node module's reason already says payments wait, and for what.
@@ -793,7 +880,8 @@ Item {
                                      onClicked: root.manageLocalNode() } ]
         }
 
-        LogosText { objectName: "errorLine"; visible: root.ready && backend.lastError !== ""; text: root.ready ? backend.lastError : ""; textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.error }
+        LogosText { objectName: "errorLine"; visible: root.ready && backend.lastError !== ""; text: root.ready ? backend.lastError : ""; textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.error
+                    Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter }
 
         // A send whose outcome is unknown is reported HERE, above the tabs, not inside the Send
         // tab: the tab space is hidden whenever the wallet is not open, and the engine dying is
@@ -808,6 +896,7 @@ Item {
             objectName: "sendUnknownBanner"
             visible: root.ready && send.state === "unknown"
             Layout.fillWidth: true
+            Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter
             contentItem: ColumnLayout {
                 spacing: Theme.spacing.tiny
                 LogosText { text: "A transaction's outcome is unknown"; wrapMode: Text.Wrap; Layout.fillWidth: true
@@ -829,6 +918,7 @@ Item {
             objectName: "walletsPage"
             visible: root.ready && !root.walletOpen
             Layout.fillWidth: true; Layout.fillHeight: true
+            Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter
             spacing: Theme.spacing.small
 
             // The list reloads when it is shown: wallet files can change outside this app (ADR-0006).
@@ -925,6 +1015,8 @@ Item {
                                 // A wallet name is user-typed, so PlainText: LogosText is AutoText.
                                 LogosText { text: modelData.name; textFormat: Text.PlainText; font.weight: Theme.typography.weightBold
                                             Layout.fillWidth: true; elide: Text.ElideRight }
+                                LogosText { visible: !!modelData.label; text: modelData.label || ""; textFormat: Text.PlainText
+                                            color: Theme.palette.textSecondary; Layout.fillWidth: true; elide: Text.ElideRight }
                                 LogosText { text: (modelData.network || "Network checked when opened") + (modelData.viewOnly ? " · view-only" : "")
                                             textFormat: Text.PlainText; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText }
                             }
@@ -945,6 +1037,7 @@ Item {
         // ================= A WALLET IS OPEN =================
         LogosTabBar {
             id: tabs; visible: root.walletOpen; Layout.fillWidth: true
+            Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter
             // NOT `currentIndex: root.page`. TabBar assigns currentIndex itself on a click,
             // which breaks a declarative binding for good — after the first click the pane
             // still followed selectTab while the highlight stayed behind. The strip notifies,
@@ -960,6 +1053,7 @@ Item {
         StackLayout {
             visible: root.walletOpen
             Layout.fillWidth: true; Layout.fillHeight: true
+            Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter
             currentIndex: root.page
 
             // Balance (ADR-0007): one card, trimmed amounts, "Available" for what can be spent now.
@@ -1033,44 +1127,40 @@ Item {
                             LogosText { objectName: "sendAvailable"; Layout.fillWidth: true; color: Theme.palette.textSecondary
                                         textFormat: Text.PlainText
                                         text: root.balancesRead ? "Available: " + root.trimXmr(balances.unlockedXmr) + " XMR" : "Available: —" }
-                        }
-                    }
-                    // Monero's four priorities, as one radio group. The fee itself is known only once the
-                    // payment is built, so it shows on the confirm card. `prioIndex` 0..3 = Default/Low/Medium/High.
-                    LogosFrame {
-                        objectName: "sendFeeCard"
-                        visible: !root.sendOpen
-                        Layout.fillWidth: true
-                        contentItem: ColumnLayout {
-                            id: prio
-                            property int prioIndex: 0
-                            spacing: Theme.spacing.tiny
-                            LogosText { text: "Fee"; font.weight: Theme.typography.weightBold }
-                            Repeater {
-                                model: [["Default", "The wallet's usual fee"], ["Low", "Cheapest; can take longer when the chain is busy"],
-                                        ["Medium", "A little more, for a busy chain"], ["High", "Fastest, when it must go now"]]
-                                RowLayout {
-                                    required property var modelData
-                                    required property int index
-                                    Layout.fillWidth: true
-                                    LogosRadioButton { objectName: "priority" + modelData[0]; checkable: false; checked: prio.prioIndex === index
-                                                       enabled: !root.sendOpen; text: modelData[0]; onClicked: prio.prioIndex = index }
-                                    LogosText { Layout.fillWidth: true; elide: Text.ElideRight; color: Theme.palette.textTertiary
-                                                font.pixelSize: Theme.typography.secondaryText; text: modelData[1] }
+                            // The fee priority as one row of radio buttons, as in the Ethereum wallet (ADR-0008).
+                            // Monero's engine prices the fee only when it builds the payment, so the amount
+                            // shows on the confirm card. `prioIndex` 0..3 = Default/Low/Medium/High.
+                            // A Flow, so the four options wrap on a phone instead of widening the block.
+                            Flow {
+                                id: prio
+                                property int prioIndex: 0
+                                Layout.topMargin: Theme.spacing.small
+                                Layout.fillWidth: true
+                                spacing: Theme.spacing.medium
+                                LogosText { text: "Fee"; color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
+                                            height: 32; verticalAlignment: Text.AlignVCenter }
+                                Repeater {
+                                    model: ["Default", "Low", "Medium", "High"]
+                                    LogosRadioButton {
+                                        required property string modelData
+                                        required property int index
+                                        objectName: "priority" + modelData
+                                        text: modelData
+                                        checkable: false
+                                        checked: prio.prioIndex === index
+                                        enabled: !root.sendOpen
+                                        onClicked: prio.prioIndex = index
+                                    }
                                 }
                             }
                             LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textTertiary
-                                        font.pixelSize: Theme.typography.secondaryText; text: "You see the fee before you confirm." }
+                                        font.pixelSize: Theme.typography.secondaryText
+                                        text: "Low is cheapest and can take longer when the chain is busy. You see the fee before you confirm." }
                         }
                     }
                     LogosText { objectName: "sendError"; visible: root.ready && backend.sendError !== ""; text: root.ready ? backend.sendError : ""; textFormat: Text.PlainText; color: Theme.palette.error; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     LogosText { objectName: "sendWaitNote"; visible: status.waitingForTor === true && !root.sendOpen; wrapMode: Text.Wrap; Layout.fillWidth: true
                                 color: Theme.palette.textSecondary; text: "You can send once the wallet has moved to Tor." }
-                    // Why Review is off, said where the button is (ADR-0008).
-                    LogosText { objectName: "reviewHint"; visible: text !== "" && !root.sendOpen && status.waitingForTor !== true
-                                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textTertiary
-                                text: root.viewOnly ? "" : sendAddr.text.trim() === "" ? "Enter who to pay." : (sendAmt.text === "" || sendAmt.text === ".")
-                                      ? "Enter an amount." : "" }
                     LogosButton {
                         objectName: "reviewButton"; text: "Review"
                         visible: !root.sendOpen
@@ -1162,171 +1252,197 @@ Item {
                 }
             }
 
-            // Receive — the address list is selectable, and the QR, the URI and every copy
-            // target follow the selection, the way monero-wallet-gui's Receive page works.
-            ColumnLayout {
-                spacing: 8
+            // Receive (ADR-0009): two blocks, the address and a request for an amount, then the list of
+            // addresses, newest first. The QR, the request and every copy follow the selected address.
+            ScrollView {
+                id: receiveScroll
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    id: receivePane
+                    width: receiveScroll.availableWidth
+                    spacing: Theme.spacing.small
 
-                // Receive leads with a fresh subaddress (ADR-0009): one an outsider can't link to the others.
-                // Picked once per open wallet; the person's own pick stays.
-                property bool picked: false
-                Connections {
-                    target: root
-                    function onWalletOpenChanged() { receivePane.picked = false }
-                    function onFreshSubaddressChanged() { receivePane.pickFresh() }
-                }
-                id: receivePane
-                function pickFresh() {
-                    if (receivePane.picked || !root.walletOpen || !root.receiveRead) return
-                    if (root.freshSubaddress > 0 && root.selectedIndex === 0) backend.selectSubaddress(root.freshSubaddress)
-                    receivePane.picked = true
-                }
-                onVisibleChanged: if (visible) pickFresh()
-
-                LogosText { objectName: "receiveIntro"; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
-                            text: root.selectedIndex === 0 && root.freshSubaddress < 0
-                                  ? "This is your wallet's main address. For more privacy, give each payer a new address: they all arrive in this wallet, and nobody can tell they belong together."
-                                  : "Give this address to one payer. Each payer gets their own; they all arrive in this wallet." }
-                RowLayout {
-                    Layout.fillWidth: true
-                    LogosText { objectName: "receiveAddress"; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true
-                                text: root.receiveRead ? (root.selectedAddress || "—") : "—" }
-                    LogosButton { objectName: "copyAddressButton"; text: "Copy"
-                                  variant: LogosButton.Variant.Primary
-                                  enabled: !!root.selectedAddress
-                                  onClicked: root.copyText("Address", root.selectedAddress) }
-                }
-                LogosText { objectName: "copiedNote"; visible: root.copied !== ""; color: Theme.palette.textSecondary
-                            textFormat: Text.PlainText; text: root.copied + " copied to the clipboard" }
-
-                RowLayout {
-                    spacing: 12
-                    // Plain rectangles, one per run of dark modules: the sandbox refuses every URL
-                    // import (data: URIs included) and a Canvas never receives paint() in this host.
-                    // The only two literal colours left in this file, and they must stay literal:
-                    // a QR is a contrast target, not a themed surface, and a palette white on a
-                    // palette black is a scanner failure waiting for a theme change.
-                    Rectangle {
-                        id: qrBox
-                        objectName: "qrBox"
-                        readonly property var qr: root.ready ? root.parseQr(backend.qrModulesJson) : null
-                        readonly property int quiet: 2
-                        readonly property int cell: qr ? Math.max(1, Math.floor(220 / (qr.size + quiet * 2))) : 0
-                        visible: !!qr
-                        color: "#ffffff"
-                        Layout.preferredWidth: qr ? cell * (qr.size + quiet * 2) : 0
-                        Layout.preferredHeight: Layout.preferredWidth
-                        Repeater {
-                            model: qrBox.qr ? root.qrRuns(qrBox.qr) : []
-                            Rectangle {
-                                x: (modelData[0] + qrBox.quiet) * qrBox.cell; y: (modelData[1] + qrBox.quiet) * qrBox.cell
-                                width: modelData[2] * qrBox.cell; height: qrBox.cell; color: "#000000"
-                            }
-                        }
+                    // Receive leads with a fresh subaddress, once per open wallet; the person's own pick stays.
+                    property bool picked: false
+                    Connections {
+                        target: root
+                        function onWalletOpenChanged() { receivePane.picked = false }
+                        function onFreshSubaddressChanged() { receivePane.pickFresh() }
                     }
-                    ColumnLayout {
-                        Layout.alignment: Qt.AlignTop
+                    function pickFresh() {
+                        if (receivePane.picked || !root.walletOpen || !root.receiveRead) return
+                        if (root.freshSubaddress > 0 && root.selectedIndex === 0) backend.selectSubaddress(root.freshSubaddress)
+                        receivePane.picked = true
+                    }
+                    onVisibleChanged: if (visible) pickFresh()
+
+                    // ---- the address ----
+                    LogosFrame {
+                        objectName: "receiveAddressCard"
                         Layout.fillWidth: true
-                        spacing: 6
-                        LogosText { text: "Ask for an amount (optional)"; color: Theme.palette.textSecondary }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            LogosTextField {
-                                id: wantAmt; objectName: "receiveAmountField"; placeholderText: "0.0 XMR"
+                        contentItem: ColumnLayout {
+                            spacing: Theme.spacing.small
+                            LogosText { objectName: "receiveAddressTitle"; font.weight: Theme.typography.weightBold; textFormat: Text.PlainText
+                                        Layout.fillWidth: true; elide: Text.ElideRight
+                                        text: root.selectedIndex === 0 ? "Main address" : root.addressTitle(root.selectedSub) }
+                            LogosText { objectName: "receiveIntro"; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
+                                        font.pixelSize: Theme.typography.secondaryText
+                                        text: root.selectedIndex === 0
+                                              ? "Anyone you give it to can link your payments together. For more privacy, give each payer a new address below: they all arrive in this wallet."
+                                              : "Give it to one payer. Each payer gets their own; they all arrive in this wallet, and nobody can tell they belong together." }
+                            RowLayout {
                                 Layout.fillWidth: true
-                                validator: RegularExpressionValidator { regularExpression: /^[0-9]*\.?[0-9]{0,12}$/ }
-                                onTextChanged: backend.setReceiveAmount(text)
+                                spacing: Theme.spacing.medium
+                                QrView { objectName: "qrBox"; size: 150; Layout.alignment: Qt.AlignTop; visible: !!qr && wantAmt.text === "" }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignTop
+                                    spacing: Theme.spacing.small
+                                    LogosText { objectName: "receiveAddress"; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true
+                                                font.pixelSize: Theme.typography.secondaryText
+                                                text: root.receiveRead ? (root.selectedAddress || "—") : "—" }
+                                    LogosButton { objectName: "copyAddressButton"; text: root.copied === "Address" ? "Copied" : "Copy address"
+                                                  variant: LogosButton.Variant.Primary
+                                                  enabled: !!root.selectedAddress
+                                                  onClicked: root.copyText("Address", root.selectedAddress) }
+                                }
                             }
-                            LogosButton { text: "Clear"; visible: wantAmt.text !== ""; onClicked: wantAmt.text = "" }
                         }
-                        // A payment request only means something with an amount; the QR carries it then (ADR-0009).
-                        LogosText { visible: wantAmt.text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textTertiary
-                                    font.pixelSize: Theme.typography.secondaryText
-                                    text: "The QR code now asks for this amount. A wallet that scans it fills it in." }
-                        LogosText { objectName: "receiveUriText"; visible: false; textFormat: Text.PlainText
-                                    text: root.ready ? (backend.receiveUri || "—") : "—" }
-                        LogosButton { objectName: "copyUriButton"; text: "Copy payment request"
-                                      visible: wantAmt.text !== ""
-                                      enabled: root.ready && backend.receiveUri !== ""
-                                      onClicked: root.copyText("Payment request", backend.receiveUri) }
                     }
-                }
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.topMargin: Theme.spacing.small
-                    LogosText { text: "Your addresses"; font.pixelSize: 15; font.weight: Theme.typography.weightBold }
-                    Item { Layout.fillWidth: true }
-                    LogosButton { objectName: "newAddressButton"; text: "New address"
-                                  onClicked: { subLabel.text = ""; newAddressRow.visible = !newAddressRow.visible } }
-                }
-                // A label is for the person: who the address is for. Opened by New address.
-                RowLayout {
-                    id: newAddressRow
-                    objectName: "newAddressRow"
-                    visible: false
-                    Layout.fillWidth: true
-                    LogosTextField { id: subLabel; objectName: "newAddressLabelField"; placeholderText: "Who is it for? (optional)"; Layout.fillWidth: true }
-                    LogosButton { objectName: "createAddressButton"; text: "Create"; variant: LogosButton.Variant.Primary
-                                  onClicked: { backend.createSubaddress(subLabel.text); subLabel.text = ""; newAddressRow.visible = false } }
-                }
-                ListView {
-                    objectName: "subaddressList"
-                    Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-                    spacing: 2
-                    model: root.receiveRead ? (receive.subaddresses || []) : []
-                    delegate: Rectangle {
-                        width: ListView.view.width
-                        implicitHeight: subRow.implicitHeight + 10
-                        color: index === root.selectedIndex ? Theme.palette.surface : "transparent"
-                        radius: 4
-                        readonly property string app: root.appLabel(modelData.label)
-                        TapHandler { onTapped: backend.selectSubaddress(index) }
-                        RowLayout {
-                            id: subRow
-                            anchors.left: parent.left; anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.leftMargin: 6; anchors.rightMargin: 2
-                            spacing: 6
-                            ColumnLayout {
+                    // ---- a request for an amount ----
+                    LogosFrame {
+                        objectName: "paymentRequestCard"
+                        Layout.fillWidth: true
+                        contentItem: ColumnLayout {
+                            spacing: Theme.spacing.small
+                            LogosText { text: "Request an amount"; font.weight: Theme.typography.weightBold }
+                            LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
+                                        font.pixelSize: Theme.typography.secondaryText
+                                        text: "Optional. A wallet that scans the request fills in the amount for this address." }
+                            RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 0
+                                LogosTextField {
+                                    id: wantAmt; objectName: "receiveAmountField"; placeholderText: "0.0 XMR"
+                                    Layout.fillWidth: true
+                                    validator: RegularExpressionValidator { regularExpression: /^[0-9]*\.?[0-9]{0,12}$/ }
+                                    onTextChanged: backend.setReceiveAmount(text)
+                                }
+                                LogosButton { text: "Clear"; visible: wantAmt.text !== ""; onClicked: wantAmt.text = "" }
+                            }
+                            RowLayout {
+                                visible: wantAmt.text !== ""
+                                Layout.fillWidth: true
+                                spacing: Theme.spacing.medium
+                                QrView { objectName: "qrBoxRequest"; size: 150; Layout.alignment: Qt.AlignTop; visible: !!qr }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignTop
+                                    spacing: Theme.spacing.small
+                                    LogosText { objectName: "receiveUriText"; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                                                Layout.fillWidth: true; font.pixelSize: Theme.typography.secondaryText; color: Theme.palette.textTertiary
+                                                text: root.ready ? (backend.receiveUri || "—") : "—" }
+                                    LogosButton { objectName: "copyUriButton"; text: root.copied === "Payment request" ? "Copied" : "Copy request"
+                                                  enabled: root.ready && backend.receiveUri !== ""
+                                                  onClicked: root.copyText("Payment request", backend.receiveUri) }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- your addresses ----
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.spacing.small
+                        LogosText { text: "Your addresses"; font.pixelSize: 15; font.weight: Theme.typography.weightBold }
+                        Item { Layout.fillWidth: true }
+                        LogosButton { objectName: "newAddressButton"; text: "New address"; enabled: !root.creatingAddress
+                                      onClicked: { subLabel.text = ""; newAddressRow.visible = !newAddressRow.visible; if (newAddressRow.visible) subLabel.forceActiveFocus() } }
+                    }
+                    // Who the address is for. Creating takes a few seconds: it says so, then the new address
+                    // shows at the top of the list, selected.
+                    RowLayout {
+                        id: newAddressRow
+                        objectName: "newAddressRow"
+                        visible: false
+                        Layout.fillWidth: true
+                        LogosTextField { id: subLabel; objectName: "newAddressLabelField"; placeholderText: "Who is it for? (optional)"
+                                         Layout.fillWidth: true; enabled: !root.creatingAddress }
+                        LogosButton { objectName: "createAddressButton"; text: root.creatingAddress ? "Creating…" : "Create"
+                                      variant: LogosButton.Variant.Primary; enabled: !root.creatingAddress
+                                      onClicked: root.createAddress(subLabel.text) }
+                    }
+                    RowLayout {
+                        objectName: "creatingAddressLine"
+                        visible: root.creatingAddress
+                        Layout.fillWidth: true
+                        spacing: Theme.spacing.small
+                        LogosSpinner { implicitWidth: 14; implicitHeight: 14; running: visible }
+                        LogosText { color: Theme.palette.textSecondary; text: "Creating a new address. It takes a few seconds." }
+                    }
+                    Repeater {
+                        objectName: "subaddressList"
+                        model: root.receiveRows
+                        delegate: Rectangle {
+                            id: subItem
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            implicitHeight: subCol.implicitHeight + 10
+                            color: modelData.index === root.selectedIndex ? Theme.palette.surface : "transparent"
+                            radius: 4
+                            readonly property string app: root.appLabel(modelData.label)
+                            readonly property bool editing: root.labelIndex === modelData.index
+                            readonly property bool saving: root.savingLabelIndex === modelData.index
+                            TapHandler { enabled: !subItem.editing; onTapped: backend.selectSubaddress(subItem.modelData.index) }
+                            ColumnLayout {
+                                id: subCol
+                                anchors.left: parent.left; anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 6; anchors.rightMargin: 2
+                                spacing: 4
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 6
-                                    // Another app's label shows that app by name, then what it wrote (ADR-0009).
-                                    LogosBadge { visible: app !== ""; text: root.appName(app); color: Theme.palette.textSecondary }
-                                    LogosText { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight
-                                                font.weight: index === root.selectedIndex ? Theme.typography.weightBold : Theme.typography.weightRegular
-                                                text: modelData.index === 0 ? "Main address" + (modelData.label && modelData.label !== "Primary account" ? " · " + modelData.label : "")
-                                                      : (app !== "" ? root.labelRest(modelData.label) : (modelData.label || "Address " + modelData.index))
-                                                        + (root.usedSubaddresses[modelData.index] ? " · received" : "") }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 0
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            // Another app's label shows that app by name, then what it wrote.
+                                            LogosBadge { visible: subItem.app !== ""; text: root.appName(subItem.app); color: Theme.palette.textSecondary }
+                                            LogosText { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight
+                                                        font.weight: subItem.modelData.index === root.selectedIndex ? Theme.typography.weightBold : Theme.typography.weightRegular
+                                                        // Beside the app's badge, only what the app wrote.
+                                                        text: (subItem.app !== "" ? root.labelRest(subItem.modelData.label) : root.addressTitle(subItem.modelData))
+                                                              + (root.usedSubaddresses[subItem.modelData.index] ? " · received" : "")
+                                                              + (subItem.modelData.index === root.justCreated ? " · new" : "") }
+                                            LogosSpinner { visible: subItem.saving; implicitWidth: 12; implicitHeight: 12; running: visible }
+                                        }
+                                        LogosText { textFormat: Text.PlainText; font.pixelSize: 11; Layout.fillWidth: true; color: Theme.palette.textTertiary
+                                                    elide: Text.ElideMiddle; text: subItem.modelData.address }
+                                    }
+                                    LogosCopyButton { value: subItem.modelData.address; Accessible.name: "Copy address " + subItem.modelData.index }
+                                    LogosLink { visible: !subItem.editing && !subItem.saving; text: "Label"; underline: false
+                                                Accessible.name: "Edit label of address " + subItem.modelData.index
+                                                onActivated: { root.labelIndex = subItem.modelData.index; root.labelDraft = subItem.modelData.label || "" } }
                                 }
-                                LogosText { textFormat: Text.PlainText; font.pixelSize: 11; Layout.fillWidth: true; color: Theme.palette.textTertiary
-                                            elide: Text.ElideMiddle; text: modelData.address }
+                                // Editing a label happens in its row, where the person is looking (ADR-0009).
+                                RowLayout {
+                                    objectName: "labelEditor"
+                                    visible: subItem.editing
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    LogosTextField { objectName: "labelField"; text: root.labelDraft; Layout.fillWidth: true
+                                                     onTextChanged: root.labelDraft = text }
+                                    LogosButton { objectName: "saveLabelButton"; text: "Save"; variant: LogosButton.Variant.Primary
+                                                  onClicked: root.saveLabel(subItem.modelData.index, root.labelDraft) }
+                                    LogosButton { text: "Cancel"; onClicked: root.labelIndex = -1 }
+                                }
                             }
-                            LogosCopyButton { value: modelData.address; Accessible.name: "Copy address " + modelData.index }
-                            LogosLink { text: "Label"; underline: false; Accessible.name: "Edit label of address " + modelData.index
-                                        onActivated: { root.labelIndex = modelData.index; root.labelDraft = modelData.label || "" } }
                         }
-                    }
-                }
-                // Set Label, as an inline editor rather than a dialog the sandbox would have to host.
-                Rectangle {
-                    objectName: "labelEditor"
-                    visible: root.labelIndex >= 0
-                    Layout.fillWidth: true; implicitHeight: labRow.implicitHeight + 20; radius: 6
-                    color: Theme.palette.surface
-                    RowLayout {
-                        id: labRow; anchors.fill: parent; anchors.margins: 10; spacing: 8
-                        LogosText { textFormat: Text.PlainText; text: "Label for #" + root.labelIndex }
-                        LogosTextField { objectName: "labelField"; text: root.labelDraft; Layout.fillWidth: true
-                                    onTextChanged: root.labelDraft = text }
-                        LogosButton { objectName: "saveLabelButton"; text: "Save"
-                                      onClicked: { backend.setSubaddressLabel(root.labelIndex, root.labelDraft); root.labelIndex = -1 } }
-                        LogosButton { text: "Clear label"
-                                      onClicked: { backend.setSubaddressLabel(root.labelIndex, ""); root.labelIndex = -1 } }
-                        LogosButton { text: "Cancel"; onClicked: root.labelIndex = -1 }
                     }
                 }
             }
@@ -1692,19 +1808,21 @@ Item {
         title: "Create a wallet"
         anchors.centerIn: parent
         width: Math.min(parent.width - 40, 620)
-        onOpened: { cName.text = ""; cPw.text = ""; cPw2.text = "" }
+        onOpened: { cName.text = ""; cLabel.text = ""; cPw.text = ""; cPw2.text = "" }
         onClosed: { cPw.text = ""; cPw2.text = "" }
         contentItem: ColumnLayout {
             spacing: 8
             LogosTextField { id: cName; objectName: "createNameField"; placeholderText: "Wallet name"; Layout.fillWidth: true }
-            LogosTextField { id: cLabel; placeholderText: "Label (optional)"; Layout.fillWidth: true }
+            LogosTextField { id: cLabel; objectName: "createLabelField"; placeholderText: "Description (optional)"; Layout.fillWidth: true }
+            LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText
+                        text: "Shown under the wallet's name in your list, e.g. “Savings” or “Shop till”. Only on this computer." }
             LogosTextField { id: cPw; objectName: "createPasswordField"; placeholderText: "Add a strong password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
             LogosTextField { id: cPw2; placeholderText: "Repeat password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
             LogosText { visible: cPw.text !== cPw2.text && cPw2.text !== ""; text: "Passwords do not match" }
             LogosButton {
                 objectName: "createButton"; text: root.busy ? "Creating…" : "Create wallet"
                 enabled: root.ready && !root.busy && cName.text !== "" && cPw.text !== "" && cPw.text === cPw2.text
-                onClicked: { backend.createWallet(cName.text, cPw.text, cLabel.text); cPw.text = ""; cPw2.text = ""; createSheet.close() }
+                onClicked: { backend.createWallet(cName.text, cPw.text, cLabel.text); cPw.text = ""; cPw2.text = ""; cLabel.text = ""; createSheet.close() }
             }
             LogosText { wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.textSecondary
                         text: "The wallet opens once it is created. Write down your mnemonic seed and keep it safe — "

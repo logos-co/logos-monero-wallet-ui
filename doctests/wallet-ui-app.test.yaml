@@ -111,7 +111,7 @@ sections:
               timeout: 30000
             - name: "With nothing open the app shows the Wallets screen"
               action: wait_for
-              texts: ["No wallet open", "Wallets"]
+              texts: ["Wallets"]
               timeout: 30000
               screenshot: "wallet-ui-wallets.png"
             - name: "The node form is REACHABLE with no wallet open — the Wallets screen owns it"
@@ -313,21 +313,23 @@ sections:
               property: "visible"
               value: true
               screenshot: "wallet-ui-receive.png"
-            - name: "...and the Close wallet control is on the chrome, not buried in Settings"
+            - name: "...and the open wallet's menu is on the chrome, not buried in Settings"
               # The user's report: closing was four clicks into the Settings tab. It is a
-              # session action, so it lives beside the badges and is visible from every tab.
+              # session action, so it lives in the wallet's own menu, visible from every tab.
               action: expect_property
               find_by: "objectName"
-              find_value: "closeWalletButton"
+              find_value: "walletMenuButton"
               property: "visible"
               value: true
-            - name: "Close the Stagenet wallet before changing networks"
-              action: click_object
+            - name: "Close the Stagenet wallet before changing networks (Close wallet in the wallet menu)"
+              action: call_method
               find_by: "objectName"
               find_value: "closeWalletButton"
+              method: "clicked"
+              args: []
             - name: "The wallet list returns"
               action: wait_for
-              texts: ["No wallet open", "Wallets"]
+              texts: ["Wallets"]
               timeout: 30000
             - name: "Allow the completed close job to reach the UI poller"
               action: sleep

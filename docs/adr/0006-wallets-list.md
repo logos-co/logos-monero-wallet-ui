@@ -15,3 +15,7 @@ Until the network is set up, only the first-visit question shows (ADR-0003). The
 ## Consequences
 
 `newWalletButton`, `restoreSeedOpen`, `restoreKeysOpen` move into `addWalletSheet`; `openSheet("add")` opens it; `openWalletNamed(name)` is the one way to open the dialog for a wallet.
+
+## Revised after the walk-through (2026-11-30)
+
+The description typed at Create (the backend's registry `label`, shown nowhere before) now shows under the wallet's name on its card, and the Create field says where it goes ("Description (optional)", with one line). Bug fixed: the field kept the last wallet's text, because the sheet cleared name and passwords on open but not the label.

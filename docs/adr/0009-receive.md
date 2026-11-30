@@ -15,3 +15,7 @@ Receive selects the newest sub-address nobody has paid yet, once per open wallet
 ## Consequences
 
 Whether apps should create sub-addresses without the person seeing it is a question for the backend (ecosystem #281), not decided here.
+
+## Revised after the walk-through (2026-11-30)
+
+Two blocks instead of one mixed one: **the address** (title, why one per payer, QR, the address, Copy address) and **Request an amount** (the amount, then the request's own QR and Copy request). The QR moves to the request block while an amount is asked, since the backend publishes one QR that follows the amount. The list shows the main address, then the newest first, so a new one is in view. Creating an address and saving a label take seconds in the engine: the button says Creating…, a line with a spinner says it takes a few seconds, the row shows a spinner while its label saves, and the new address is marked "new". Labels are edited in their row, not in an editor at the bottom of the tab.

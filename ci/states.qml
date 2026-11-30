@@ -233,7 +233,8 @@ Item {
         },
         function (v) {
             expect("an older backend: no question", shown("quickSetup") + " " + shown("walletsPage"), "false true")
-            expect("no wallet open: the title's line says what the app is", prop("walletSubtitle", "text"), "Your Monero wallets, payments and activity.")
+            expect("the title's line says what the app is", prop("walletSubtitle", "text"), "Private payments: hold, send and receive Monero.")
+            expect("...no wallet menu with nothing open", shown("walletMenuButton"), false)
             expect("...and no choice in the node sheet", v.torUse, "")
             tor({ torUse: "identifying", torUseChosen: false })
             fake.statusJson = JSON.stringify({ state: "opening" })
@@ -502,7 +503,8 @@ Item {
         function (v) {
             expect("on Tor: the chip says it, no extra line", [prop("networkChip", "text"), shown("torRouteLine")], ["stagenet · Over Tor", false])
             expect("...its detail names the Tor node", v.chipDetail().indexOf("over Tor · 900ms") > 0, true)
-            expect("...the wallet's name once, under the title", prop("walletSubtitle", "text"), "Wallet “w”")
+            expect("...the open wallet in its own menu, not under the title", [prop("walletMenuButton", "text"), shown("walletMenuButton"),
+                   prop("walletSubtitle", "text")], ["w  ▾", true, "Private payments: hold, send and receive Monero."])
             expect("...sends open", shown("sendWaitNote") + " " + prop("reviewButton", "enabled"), "false true")
             expect("a node that isn't holding payments: no notice", shown("nodeHoldsSendsNotice"), false)
             fake.sendStatusJson = JSON.stringify({ state: "sent", txids: "ab12" })
@@ -614,7 +616,35 @@ Item {
         function (v) {
             expect("Receive leads with the newest address nobody paid or another app owns", v.freshSubaddress, 3)
             expect("...and knows the wallet's own addresses", [v.ownAddressIndex("5main"), v.ownAddressIndex(" 7fresh "), v.ownAddressIndex("8other")], [0, 3, -1])
-            expect("Activity says where a payment is in words", [v.trimXmr("1.000000000000")], ["1.0"])
+            expect("the list: main address, then newest first", v.receiveRows.map(function (r) { return r.index }), [0, 3, 2, 1])
+            expect("...titles in words", [v.addressTitle(v.receiveRows[0]), v.addressTitle(v.receiveRows[2]), v.addressTitle(v.receiveRows[1])],
+                   ["Main address", "Muster · share", "Address 3"])
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: true, synchronized: true })
+            v.selectTab(2)
+            v.createAddress("for Ann")
+        },
+        function (v) {
+            expect("creating an address says it waits", [v.creatingAddress, shown("creatingAddressLine"), prop("createAddressButton", "text")],
+                   [true, true, "Creating…"])
+            var r = JSON.parse(fake.receiveJson); r.subaddresses.push({ index: 4, address: "7ann", label: "for Ann" }); fake.receiveJson = JSON.stringify(r)
+        },
+        function (v) {
+            expect("...until it shows, at the top, marked new", [v.creatingAddress, v.justCreated, v.receiveRows[1].index], [false, 4, 4])
+            v.saveLabel(2, "Shop")
+        },
+        function (v) {
+            expect("saving a label says it waits", v.savingLabelIndex, 2)
+            var r = JSON.parse(fake.receiveJson); r.subaddresses[2].label = "Shop"; fake.receiveJson = JSON.stringify(r)
+        },
+        function (v) {
+            expect("...until the label is in", v.savingLabelIndex, -1)
+            fake.statusJson = JSON.stringify({ state: "no_wallet" })
+            setText("createLabelField", "left over")
+            v.openSheet("create")
+        },
+        function (v) {
+            expect("Create starts with an empty description", prop("createLabelField", "text"), "")
+            v.closeSheets()
         }
     ]
     property int step: 0

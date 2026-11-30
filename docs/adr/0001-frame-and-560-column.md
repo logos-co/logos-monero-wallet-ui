@@ -15,3 +15,7 @@ Title row "Monero Wallet" with a help button and one line under it; the whole co
 ## Consequences
 
 The wallet reads as part of the same family. A phone-width window gets the full width minus 16 px margins.
+
+## Revised after the walk-through (2026-11-30)
+
+The title row spans the window, as in the Bitcoin wallet; only the content under it (tabs, notices, the Wallets screen) is capped and centred at 560 (`Layout.maximumWidth`). On a phone-width window (< 480) the chip and the wallet menu move to a row under the title.

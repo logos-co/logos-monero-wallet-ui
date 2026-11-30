@@ -15,3 +15,7 @@ Keep **Close wallet** in the title row while a wallet is open. The greyed networ
 ## Consequences
 
 Lock (as in the Ethereum wallet) doesn't fit: closing unloads the wallet file, it doesn't keep it open locked.
+
+## Revised after the walk-through (2026-11-30)
+
+The line under the title describes the app, always ("Private payments: hold, send and receive Monero."). The open wallet moves to a button with its name in the title row, where the other wallets put their account picker; it opens a menu with Wallet settings and Close wallet (`closeWalletButton` is now that menu item). The description typed at Create shows as its tooltip.
