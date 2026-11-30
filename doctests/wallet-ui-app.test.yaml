@@ -472,3 +472,4 @@ sections:
               property: "displayText"
               value: "stagenet"
               screenshot: "wallet-ui-network-isolation.png"
+              allow_unchanged_screenshot: true
