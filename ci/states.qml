@@ -659,11 +659,14 @@ Item {
         },
         function (v) {
             expect("Open waits in its sheet", [shown("openWalletSheet"), v.sheetJob, prop("openButton", "text")], [true, "open", "Opening…"])
+            expect("...keeping what was typed, locked, so the field doesn't flash empty",
+                   [prop("openPasswordField", "text"), prop("openPasswordField", "enabled")], ["nope", false])
             fake.lastJobJson = JSON.stringify({ kind: "open", state: "failed", error: "invalid password" })
         },
         function (v) {
             expect("...and shows the failure there, in words", [shown("openWalletSheet"), prop("openSheetError", "text"), v.sheetJob],
                    [true, "Wrong password. Try again.", ""])
+            expect("...and the failed password is cleared to retype", [prop("openPasswordField", "text"), prop("openPasswordField", "enabled")], ["", true])
             click("openButton")
         },
         function (v) {
@@ -701,6 +704,7 @@ Item {
         function (v) {
             expect("...then it can change", prop("changePasswordButton", "enabled"), true)
             v.closeSheets()
+            expect("no forgetWallet in the backend: no Forget offered", v.canForget, false)
             fake.statusJson = JSON.stringify({ state: "no_wallet" })
         }
     ]

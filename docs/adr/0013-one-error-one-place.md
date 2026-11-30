@@ -15,3 +15,5 @@ The rule the Signer, Keys, Keycard, Ethereum and Bitcoin apps already follow. A 
 ## Consequences
 
 Each job sheet has its own error line (`openSheetError`, `createSheetError`, `seedSheetError`, `keysSheetError`). The password field empties on submit, so a wrong password is retyped. Not changed: the Network sheet already kept its own notes; Settings' actions are inline, not sheets.
+
+Revised: a sheet keeps the typed password (as dots, the field locked) while its job runs, so it no longer flashes empty; a failure clears it to retype, success closes the sheet, which clears it.

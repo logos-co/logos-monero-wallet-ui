@@ -32,6 +32,10 @@ Item {
     property string unlockWallet: ""
     // The wallet a card or another app named; "" when the Open dialog asks for a name too.
     property string openTarget: ""
+    // Forget a wallet (ADR-0015): offered only once the backend has forgetWallet (logos-monero-wallet-backend
+    // and -core-module, filed); until then the button and its warning stay out of sight.
+    readonly property bool canForget: ready && backend !== null && typeof backend.forgetWallet === "function"
+    property string forgetTarget: ""
     function openWalletNamed(name) { root.openTarget = name; openNameField.text = name; openWalletSheet.open() }
     property string shownSecret: ""
     property string secretKind: ""
@@ -300,9 +304,9 @@ Item {
     property string sheetError: ""
     readonly property bool anySheetOpen: openWalletSheet.opened || createSheet.opened || seedSheet.opened
                                          || keysSheet.opened || addWalletSheet.opened || nodeSheet.opened || manageAddressesSheet.opened
-                                         || passwordSheet.opened || secretsSheet.opened
+                                         || passwordSheet.opened || secretsSheet.opened || forgetSheet.opened
     function friendlyError(e) {
-        var t = String(e || "").replace(/^(open|create|restore|status|registry|change password|reveal seed|reveal view key)\s*:\s*/i, "").trim()
+        var t = String(e || "").replace(/^(open|create|restore|status|registry|change password|reveal seed|reveal view key|forget)\s*:\s*/i, "").trim()
         if (/invalid password|wrong password/i.test(t)) return "Wrong password. Try again."
         if (/already exists/i.test(t)) return "A wallet with this name already exists. Choose another name."
         if (/invalid (seed|mnemonic)|electrum/i.test(t)) return "That recovery phrase isn't valid. Check the 25 words."
@@ -325,6 +329,8 @@ Item {
         root.sheetJob = ""
         if (ok) { root.sheetError = ""; root.closeSheets(); return }
         root.sheetError = root.friendlyError(err)
+        openPw.text = ""; cPw.text = ""; cPw2.text = ""; rPw.text = ""; kPw.text = ""
+        oldPw.text = ""; newPw.text = ""; newPw2.text = ""
         backend.clearAndRefresh()   // the page line would repeat it once the sheet closes
     }
     // A refusal before any job starts arrives only as lastError.
@@ -810,7 +816,7 @@ Item {
     // can close the session out from under this view.
     function closeSheets() {
         openWalletSheet.close(); createSheet.close(); seedSheet.close(); addWalletSheet.close(); manageAddressesSheet.close()
-        passwordSheet.close(); secretsSheet.close()
+        passwordSheet.close(); secretsSheet.close(); forgetSheet.close()
         keysSheet.close(); nodeSheet.close()
     }
     onWalletOpenChanged: { root.hideSecret(); if (root.walletOpen) root.closeSheets() }
@@ -1096,6 +1102,17 @@ Item {
                                             color: Theme.palette.textSecondary; Layout.fillWidth: true; elide: Text.ElideRight }
                                 LogosText { text: (modelData.network || "Network checked when opened") + (modelData.viewOnly ? " · view-only" : "")
                                             textFormat: Text.PlainText; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText }
+                            }
+                            LogosIconButton {
+                                objectName: "forgetWallet_" + modelData.name
+                                visible: root.canForget
+                                flat: true
+                                iconSource: LogosIcons.trash
+                                iconColor: isActive ? Theme.palette.error : Theme.palette.textTertiary
+                                enabled: root.ready && !root.busy
+                                Accessible.name: "Forget wallet " + modelData.name
+                                ToolTip.text: "Forget this wallet"; ToolTip.visible: hovered; ToolTip.delay: 400
+                                onClicked: { root.forgetTarget = modelData.name; forgetSheet.open() }
                             }
                             LogosButton {
                                 objectName: "openWallet_" + modelData.name
@@ -1793,7 +1810,7 @@ Item {
             LogosTextField { id: openNameField; objectName: "openNameField"; visible: root.openTarget === ""
                              placeholderText: "Wallet name"; Layout.fillWidth: true }
             LogosTextField {
-                id: openPw; objectName: "openPasswordField"; placeholderText: "Password (empty if it has none)"
+                id: openPw; enabled: root.sheetJob === ""; objectName: "openPasswordField"; placeholderText: "Password (empty if it has none)"
                 echoMode: TextInput.Password; Layout.fillWidth: true
                 // `accepted` belongs to the inner TextInput: LogosTextField is a Control
                 // wrapping one, not a TextField, and assigning onAccepted on the control
@@ -1817,7 +1834,6 @@ Item {
                 enabled: root.ready && !root.busy && root.sheetJob === "" && openNameField.text !== ""
                 onClicked: {
                     var n = openNameField.text, pw = openPw.text
-                    openPw.text = ""
                     root.startSheetJob("open", function () { backend.openWallet(n, pw) })
                 }
             }
@@ -1952,9 +1968,9 @@ Item {
         onClosed: { oldPw.text = ""; newPw.text = ""; newPw2.text = ""; root.sheetError = ""; if (root.sheetJob === "change password") root.sheetJob = "" }
         contentItem: ColumnLayout {
             spacing: 8
-            LogosTextField { id: oldPw; objectName: "oldPasswordField"; placeholderText: "Current password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
-            LogosTextField { id: newPw; objectName: "newPasswordField"; placeholderText: "New password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
-            LogosTextField { id: newPw2; objectName: "newPasswordRepeatField"; placeholderText: "Repeat the new password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosTextField { id: oldPw; enabled: root.sheetJob === ""; objectName: "oldPasswordField"; placeholderText: "Current password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosTextField { id: newPw; enabled: root.sheetJob === ""; objectName: "newPasswordField"; placeholderText: "New password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosTextField { id: newPw2; enabled: root.sheetJob === ""; objectName: "newPasswordRepeatField"; placeholderText: "Repeat the new password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
             LogosText { visible: newPw2.text !== "" && newPw.text !== newPw2.text; text: "The new passwords don't match."; color: Theme.palette.error }
             LogosText { objectName: "passwordSheetError"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap
                         textFormat: Text.PlainText; color: Theme.palette.error; text: root.sheetError }
@@ -1968,7 +1984,6 @@ Item {
                 enabled: !root.busy && root.sheetJob === "" && oldPw.text !== "" && newPw.text !== "" && newPw.text === newPw2.text
                 onClicked: {
                     var o = oldPw.text, n = newPw.text
-                    oldPw.text = ""; newPw.text = ""; newPw2.text = ""
                     root.startSheetJob("change password", function () { backend.changePassword(o, n) })
                 }
             }
@@ -2015,6 +2030,42 @@ Item {
                           enabled: revealPw.text !== ""; onClicked: root.reveal("mnemonic seed") },
             LogosButton { objectName: "secretsDone"; visible: root.shownSecret !== ""; text: "Done"; variant: LogosButton.Variant.Primary
                           onClicked: secretsSheet.close() }
+        ]
+    }
+
+    // Forget a wallet (ADR-0015): deleted for good, so the warning says what is lost and asks for the
+    // wallet's name typed back before the button wakes up.
+    LogosWarningDialog {
+        id: forgetSheet
+        objectName: "forgetSheet"
+        title: "Forget this wallet?"
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 40, 480)
+        accentColor: Theme.palette.error
+        onOpened: { forgetConfirm.text = ""; root.sheetError = "" }
+        onClosed: { forgetConfirm.text = ""; root.sheetError = ""; root.forgetTarget = ""; if (root.sheetJob === "forget") root.sheetJob = "" }
+        contentItem: ColumnLayout {
+            spacing: 8
+            LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                        text: "“" + root.forgetTarget + "” and its keys are deleted from this computer, for good. This can't be undone." }
+            LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
+                        text: "Its money stays on the chain. Without the recovery phrase nobody can reach it again, you included: "
+                              + "make sure you have the 25 words before you go on." }
+            LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
+                        textFormat: Text.PlainText; text: "Type “" + root.forgetTarget + "” to confirm." }
+            LogosTextField { id: forgetConfirm; objectName: "forgetConfirmField"; Layout.fillWidth: true; placeholderText: "Wallet name" }
+            LogosText { objectName: "forgetSheetError"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap
+                        textFormat: Text.PlainText; color: Theme.palette.error; text: root.sheetError }
+        }
+        rightActions: [
+            LogosButton { text: "Cancel"; enabled: root.sheetJob === ""; onClicked: forgetSheet.close() },
+            LogosButton {
+                objectName: "forgetWalletButton"
+                text: root.sheetJob === "forget" ? "Forgetting…" : "Forget wallet"
+                variant: LogosButton.Variant.Primary
+                enabled: root.canForget && root.sheetJob === "" && root.forgetTarget !== "" && forgetConfirm.text === root.forgetTarget
+                onClicked: { var n = root.forgetTarget; root.startSheetJob("forget", function () { backend.forgetWallet(n) }) }
+            }
         ]
     }
 
@@ -2071,8 +2122,8 @@ Item {
             LogosTextField { id: cLabel; objectName: "createLabelField"; placeholderText: "Description (optional)"; Layout.fillWidth: true }
             LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText
                         text: "Shown under the wallet's name in your list, e.g. “Savings” or “Shop till”. Only on this computer." }
-            LogosTextField { id: cPw; objectName: "createPasswordField"; placeholderText: "Add a strong password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
-            LogosTextField { id: cPw2; placeholderText: "Repeat password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosTextField { id: cPw; enabled: root.sheetJob === ""; objectName: "createPasswordField"; placeholderText: "Add a strong password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosTextField { id: cPw2; enabled: root.sheetJob === ""; placeholderText: "Repeat password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
             LogosText { visible: cPw.text !== cPw2.text && cPw2.text !== ""; text: "Passwords do not match" }
             LogosButton {
                 objectName: "createButton"; text: root.sheetJob === "create" ? "Creating…" : "Create wallet"
@@ -2080,7 +2131,6 @@ Item {
                 enabled: root.ready && !root.busy && root.sheetJob === "" && cName.text !== "" && cPw.text !== "" && cPw.text === cPw2.text
                 onClicked: {
                     var n = cName.text, pw = cPw.text, l = cLabel.text
-                    cPw.text = ""; cPw2.text = ""
                     root.startSheetJob("create", function () { backend.createWallet(n, pw, l) })
                 }
             }
@@ -2107,7 +2157,7 @@ Item {
             // left the 25-word prompt unreadable on the dark background.
             LogosTextArea { id: rSeed; objectName: "seedField"; placeholderText: "25-word mnemonic seed"; Layout.fillWidth: true; Layout.preferredHeight: 90 }
             LogosTextField { id: rHeight; placeholderText: "Restore height (block number; 0 scans from genesis — hours)"; Layout.fillWidth: true; validator: IntValidator { bottom: 0 } }
-            LogosTextField { id: rPw; placeholderText: "New wallet password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosTextField { id: rPw; enabled: root.sheetJob === ""; placeholderText: "New wallet password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
             LogosButton {
                 objectName: "restoreSeedButton"
                 text: root.sheetJob === "restore" ? "Restoring…" : "Restore"
@@ -2115,7 +2165,6 @@ Item {
                 enabled: root.ready && !root.busy && root.sheetJob === "" && rName.text !== "" && rSeed.text.trim().split(/\s+/).length === 25 && rPw.text !== ""
                 onClicked: {
                     var n = rName.text, pw = rPw.text, sd = rSeed.text.trim(), h = parseInt(rHeight.text || "0")
-                    rPw.text = ""
                     root.startSheetJob("restore", function () { backend.restoreFromSeed(n, pw, sd, h, "") })
                 }
             }
@@ -2139,7 +2188,7 @@ Item {
             LogosTextField { id: kView; placeholderText: "Private view key"; Layout.fillWidth: true }
             LogosTextField { id: kSpend; placeholderText: "Private spend key (leave empty for a view-only wallet)"; Layout.fillWidth: true }
             LogosTextField { id: kHeight; placeholderText: "Restore height"; Layout.fillWidth: true; validator: IntValidator { bottom: 0 } }
-            LogosTextField { id: kPw; placeholderText: "New wallet password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosTextField { id: kPw; enabled: root.sheetJob === ""; placeholderText: "New wallet password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
             LogosButton {
                 objectName: "restoreKeysButton"
                 text: root.sheetJob === "restore" ? "Restoring…" : (kSpend.text === "" ? "Restore view-only wallet" : "Restore wallet")
@@ -2147,7 +2196,6 @@ Item {
                 enabled: root.ready && !root.busy && root.sheetJob === "" && kName.text !== "" && kAddr.text !== "" && kView.text !== "" && kPw.text !== ""
                 onClicked: {
                     var n = kName.text, pw = kPw.text, a = kAddr.text, vk = kView.text, sk = kSpend.text, h = parseInt(kHeight.text || "0")
-                    kPw.text = ""
                     root.startSheetJob("restore", function () { backend.restoreFromKeys(n, pw, a, vk, sk, h, "") })
                 }
             }
