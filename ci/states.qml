@@ -673,6 +673,35 @@ Item {
             expect("a job that succeeds closes its sheet", [shown("openWalletSheet"), v.sheetError], [false, ""])
             expect("friendly errors", [v.friendlyError("create: wallet already exists"), v.friendlyError("restore: invalid seed"), v.friendlyError("open: disk full")],
                    ["A wallet with this name already exists. Choose another name.", "That recovery phrase isn't valid. Check the 25 words.", "Disk full"])
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: true, synchronized: true })
+            v.selectTab(4)
+        },
+        function (v) {
+            expect("Settings: the wallet's actions open sheets, no password fields on the page",
+                   [shown("changePasswordOpen"), shown("secretsOpen"), shown("oldPasswordField"), shown("revealPasswordField")], [true, true, false, false])
+            click("secretsOpen")
+        },
+        function (v) {
+            expect("the secrets sheet asks for the password", [shown("secretsSheet"), shown("revealPasswordField"), prop("revealSeedButton", "enabled")], [true, true, false])
+            setText("revealPasswordField", "nope")
+            click("revealSeedButton")
+        },
+        function (v) {
+            expect("a wrong password says so in the sheet", [prop("secretsError", "text"), v.shownSecret], ["Wrong password. Try again.", ""])
+            v.closeSheets()
+            click("changePasswordOpen")
+        },
+        function (v) {
+            setText("oldPasswordField", "a"); setText("newPasswordField", "b"); setText("newPasswordRepeatField", "c")
+        },
+        function (v) {
+            expect("change waits for matching new passwords", prop("changePasswordButton", "enabled"), false)
+            setText("newPasswordRepeatField", "b")
+        },
+        function (v) {
+            expect("...then it can change", prop("changePasswordButton", "enabled"), true)
+            v.closeSheets()
+            fake.statusJson = JSON.stringify({ state: "no_wallet" })
         }
     ]
     property int step: 0

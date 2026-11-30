@@ -15,3 +15,5 @@ The tab is **Balance**, as in the Bitcoin wallet: one stat card (balance; captio
 ## Consequences
 
 "Unlocked" (Monero's term) becomes "Available". `balanceText` / `unlockedText` stay as hidden items for drivers.
+
+Third pass: Balance centres its column the way the other tabs do (it sat left: a layout alignment did not apply to the stat card).

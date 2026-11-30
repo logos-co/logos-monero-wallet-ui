@@ -300,12 +300,25 @@ Item {
     property string sheetError: ""
     readonly property bool anySheetOpen: openWalletSheet.opened || createSheet.opened || seedSheet.opened
                                          || keysSheet.opened || addWalletSheet.opened || nodeSheet.opened || manageAddressesSheet.opened
+                                         || passwordSheet.opened || secretsSheet.opened
     function friendlyError(e) {
-        var t = String(e || "").replace(/^(open|create|restore|status|registry)\s*:\s*/i, "").trim()
+        var t = String(e || "").replace(/^(open|create|restore|status|registry|change password|reveal seed|reveal view key)\s*:\s*/i, "").trim()
         if (/invalid password|wrong password/i.test(t)) return "Wrong password. Try again."
         if (/already exists/i.test(t)) return "A wallet with this name already exists. Choose another name."
         if (/invalid (seed|mnemonic)|electrum/i.test(t)) return "That recovery phrase isn't valid. Check the 25 words."
         return t === "" ? "" : t.charAt(0).toUpperCase() + t.slice(1)
+    }
+    property string secretsError: ""
+    function reveal(kind) {
+        var pw = revealPw.text
+        revealPw.text = ""
+        root.secretsError = ""
+        root.secretKind = kind
+        var call = kind === "mnemonic seed" ? backend.revealSeed(pw) : backend.revealViewKey(pw)
+        logos.watch(call, function (v) {
+            root.shownSecret = v || ""
+            if (!v) root.secretsError = root.friendlyError(backend.lastError || "wrong password")
+        }, function () { root.shownSecret = ""; root.secretsError = "The wallet backend did not answer." })
     }
     function startSheetJob(kind, call) { root.sheetError = ""; root.sheetJob = kind; call() }
     function settleSheetJob(ok, err) {
@@ -797,6 +810,7 @@ Item {
     // can close the session out from under this view.
     function closeSheets() {
         openWalletSheet.close(); createSheet.close(); seedSheet.close(); addWalletSheet.close(); manageAddressesSheet.close()
+        passwordSheet.close(); secretsSheet.close()
         keysSheet.close(); nodeSheet.close()
     }
     onWalletOpenChanged: { root.hideSecret(); if (root.walletOpen) root.closeSheets() }
@@ -1102,12 +1116,15 @@ Item {
 
             // Balance (ADR-0007): one card, trimmed amounts, "Available" for what can be spent now.
             // No Refresh: the backend follows balance events and polls every 3 s behind them.
+            Item {
             ColumnLayout {
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(root.contentMax, parent.width)
                 spacing: Theme.spacing.medium
                 LogosStatCard {
                     objectName: "balanceCard"
                     Layout.fillWidth: true
-                    Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter
                     label: "Balance"
                     value: root.balancesRead ? root.trimXmr(balances.balanceXmr) + " XMR" : "— XMR"
                     caption: !root.balancesRead ? "Read once the wallet has synced"
@@ -1121,7 +1138,6 @@ Item {
                 RowLayout {
                     visible: root.balancesRead && balances.balance !== balances.unlocked
                     Layout.fillWidth: true
-                    Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter
                     spacing: Theme.spacing.tiny
                     LogosText { objectName: "lockedNote"; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
                                 text: "Money you just received can be spent after 10 confirmations, about 20 minutes." }
@@ -1132,7 +1148,7 @@ Item {
                               + "It protects the payment against the chain being reorganised underneath it."
                     }
                 }
-                Item { Layout.fillHeight: true }
+            }
             }
 
             // Send (ADR-0008): framed Recipient / Amount / Fee blocks as in the Bitcoin and Ethereum wallets,
@@ -1605,59 +1621,35 @@ Item {
                     width: Math.min(root.contentMax, room)
                     x: (room - width) / 2
                     spacing: 8
-                    // Closing lives in the chrome, always visible while a wallet is open, rather
-                    // than four clicks into this tab.
+                    // The wallet's own actions as rows that open their sheets (ADR-0014): a password or a
+                    // secret is typed and shown in a sheet that forgets it on close, not left on the page.
                     LogosText { text: "Wallet"; font.pixelSize: 16 }
-                    LogosText { text: "Change wallet password"; color: Theme.palette.textSecondary }
-                    // On a phone the fields and their buttons stack instead of running off the edge.
-                    GridLayout {
+                    component SettingsRow: LogosFrame {
+                        id: settingsRow
+                        property string name: ""
+                        property string title: ""
+                        property string detail: ""
+                        signal chosen()
                         Layout.fillWidth: true
-                        columns: root.compact ? 1 : 3
-                        LogosTextField { id: oldPw; objectName: "oldPasswordField"; placeholderText: "Current password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
-                        LogosTextField { id: newPw; objectName: "newPasswordField"; placeholderText: "New password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
-                        LogosButton { objectName: "changePasswordButton"; text: "Change"; enabled: !root.busy && oldPw.text !== "" && newPw.text !== ""
-                                      onClicked: { backend.changePassword(oldPw.text, newPw.text); oldPw.text = ""; newPw.text = "" } }
-                    }
-
-                    LogosText { text: "Show seed & keys"; color: Theme.palette.textSecondary }
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: root.compact ? 1 : 3
-                        LogosTextField { id: revealPw; objectName: "revealPasswordField"; placeholderText: "Password to reveal"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
-                        LogosButton {
-                            objectName: "revealSeedButton"; text: "Show seed"; enabled: revealPw.text !== "" && !root.viewOnly
-                            onClicked: {
-                                root.secretKind = "mnemonic seed"
-                                logos.watch(backend.revealSeed(revealPw.text), function (v) { root.shownSecret = v || "" }, function () { root.shownSecret = "" })
-                                revealPw.text = ""
+                        contentItem: RowLayout {
+                            spacing: Theme.spacing.small
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                LogosText { text: settingsRow.title; font.weight: Theme.typography.weightBold }
+                                LogosText { text: settingsRow.detail; Layout.fillWidth: true; wrapMode: Text.Wrap
+                                            color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText }
                             }
-                        }
-                        LogosButton {
-                            objectName: "revealViewKeyButton"; text: "Show view key"; enabled: revealPw.text !== ""
-                            onClicked: {
-                                root.secretKind = "secret view key"
-                                logos.watch(backend.revealViewKey(revealPw.text), function (v) { root.shownSecret = v || "" }, function () { root.shownSecret = "" })
-                                revealPw.text = ""
-                            }
+                            LogosButton { objectName: settingsRow.name; text: "Open"; enabled: settingsRow.enabled; onClicked: settingsRow.chosen() }
                         }
                     }
-                    Rectangle {
-                        visible: root.shownSecret !== ""
-                        Layout.fillWidth: true; implicitHeight: secretCol.implicitHeight + 24
-                        color: Theme.palette.surface
-                        radius: 6
-                        ColumnLayout {
-                            id: secretCol; anchors.fill: parent; anchors.margins: 12
-                            LogosText { wrapMode: Text.Wrap; Layout.fillWidth: true
-                                        text: "Your " + root.secretKind + ". DO NOT share it with anyone: it can "
-                                              + (root.secretKind === "mnemonic seed" ? "spend" : "see") + " your funds. Store a copy securely; it is not kept here." }
-                            TextEdit { objectName: "secretText"; text: root.shownSecret; readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; Layout.fillWidth: true; color: Theme.palette.text }
-                            RowLayout {
-                                LogosButton { text: "Copy"; onClicked: root.copyText(root.secretKind === "mnemonic seed" ? "Seed" : "View key", root.shownSecret) }
-                                LogosButton { text: "Hide"; onClicked: root.hideSecret() }
-                            }
-                        }
-                    }
+                    SettingsRow { name: "changePasswordOpen"; title: "Change password"; enabled: !root.busy
+                                  detail: "The password that opens this wallet on this computer."
+                                  onChosen: passwordSheet.open() }
+                    SettingsRow { name: "secretsOpen"; title: "Recovery phrase and keys"; enabled: !root.busy
+                                  detail: root.viewOnly ? "Show the view key. A view-only wallet has no recovery phrase."
+                                                        : "Show the 25-word recovery phrase or the view key, behind your password."
+                                  onChosen: secretsSheet.open() }
 
                     // ---- Node: the Node sheet's shape, read-only ----
                     // wallet2 binds its node at the open and saves are refused while one is open, so this
@@ -1942,6 +1934,83 @@ Item {
             }
         }
         rightActions: [ LogosButton { objectName: "manageAddressesDone"; text: "Done"; onClicked: manageAddressesSheet.close() } ]
+    }
+
+    // Change password (ADR-0014): a sheet, waits for its job, shows a failure in itself (ADR-0013).
+    LogosDialog {
+        id: passwordSheet
+        objectName: "passwordSheet"
+        title: "Change password"
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 40, 480)
+        onOpened: { oldPw.text = ""; newPw.text = ""; newPw2.text = ""; root.sheetError = ""; oldPw.forceActiveFocus() }
+        onClosed: { oldPw.text = ""; newPw.text = ""; newPw2.text = ""; root.sheetError = ""; if (root.sheetJob === "change password") root.sheetJob = "" }
+        contentItem: ColumnLayout {
+            spacing: 8
+            LogosTextField { id: oldPw; objectName: "oldPasswordField"; placeholderText: "Current password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosTextField { id: newPw; objectName: "newPasswordField"; placeholderText: "New password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosTextField { id: newPw2; objectName: "newPasswordRepeatField"; placeholderText: "Repeat the new password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosText { visible: newPw2.text !== "" && newPw.text !== newPw2.text; text: "The new passwords don't match."; color: Theme.palette.error }
+            LogosText { objectName: "passwordSheetError"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap
+                        textFormat: Text.PlainText; color: Theme.palette.error; text: root.sheetError }
+        }
+        rightActions: [
+            LogosButton { text: "Cancel"; enabled: root.sheetJob === ""; onClicked: passwordSheet.close() },
+            LogosButton {
+                objectName: "changePasswordButton"
+                text: root.sheetJob === "change password" ? "Changing…" : "Change"
+                variant: LogosButton.Variant.Primary
+                enabled: !root.busy && root.sheetJob === "" && oldPw.text !== "" && newPw.text !== "" && newPw.text === newPw2.text
+                onClicked: {
+                    var o = oldPw.text, n = newPw.text
+                    oldPw.text = ""; newPw.text = ""; newPw2.text = ""
+                    root.startSheetJob("change password", function () { backend.changePassword(o, n) })
+                }
+            }
+        ]
+    }
+
+    // Recovery phrase and keys (ADR-0014): typed and shown here only; closing the sheet forgets both.
+    LogosDialog {
+        id: secretsSheet
+        objectName: "secretsSheet"
+        title: "Recovery phrase and keys"
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 40, 560)
+        onOpened: { revealPw.text = ""; root.secretsError = ""; root.hideSecret(); revealPw.forceActiveFocus() }
+        onClosed: { revealPw.text = ""; root.secretsError = ""; root.hideSecret() }
+        contentItem: ColumnLayout {
+            spacing: 8
+            LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
+                        text: "Anyone with the recovery phrase can spend this wallet's money; anyone with the view key can see its payments. Show them only where nobody can see your screen." }
+            LogosTextField { id: revealPw; objectName: "revealPasswordField"; visible: root.shownSecret === ""
+                             placeholderText: "Wallet password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
+            LogosText { objectName: "secretsError"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap
+                        textFormat: Text.PlainText; color: Theme.palette.error; text: root.secretsError }
+            ColumnLayout {
+                visible: root.shownSecret !== ""
+                Layout.fillWidth: true
+                spacing: 6
+                LogosText { font.weight: Theme.typography.weightBold
+                            text: root.secretKind === "mnemonic seed" ? "Your recovery phrase" : "Your view key" }
+                TextEdit { objectName: "secretText"; text: root.shownSecret; readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
+                           Layout.fillWidth: true; color: Theme.palette.text; font.family: Theme.typography.mono }
+                LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.warning; font.pixelSize: Theme.typography.secondaryText
+                            text: "Write it down and keep it safe. It isn't kept on screen: closing this hides it." }
+            }
+        }
+        rightActions: [
+            LogosButton { objectName: "copySecretButton"; visible: root.shownSecret !== ""; text: "Copy"
+                          onClicked: root.copyText(root.secretKind === "mnemonic seed" ? "Recovery phrase" : "View key", root.shownSecret) },
+            LogosButton { objectName: "revealViewKeyButton"; visible: root.shownSecret === ""; text: "Show view key"
+                          variant: root.viewOnly ? LogosButton.Variant.Primary : LogosButton.Variant.Secondary
+                          enabled: revealPw.text !== ""; onClicked: root.reveal("secret view key") },
+            LogosButton { objectName: "revealSeedButton"; visible: root.shownSecret === "" && !root.viewOnly; text: "Show recovery phrase"
+                          variant: LogosButton.Variant.Primary
+                          enabled: revealPw.text !== ""; onClicked: root.reveal("mnemonic seed") },
+            LogosButton { objectName: "secretsDone"; visible: root.shownSecret !== ""; text: "Done"; variant: LogosButton.Variant.Primary
+                          onClicked: secretsSheet.close() }
+        ]
     }
 
     // One way in to a new wallet (ADR-0006): create, or restore from a phrase or from keys.
