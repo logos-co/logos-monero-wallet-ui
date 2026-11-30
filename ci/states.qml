@@ -192,17 +192,21 @@ Item {
             tor({ torUse: "identifying", torUseChosen: false, existing: false })
         },
         function (v) {
-            expect("a fresh install: the Wallets screen, with a notice", shown("walletsPage") + " " + shown("nodeSetupNotice"), "true true")
-            expect("...naming the network", prop("nodeSetupNotice", "title"), "Set up Node for stagenet")
+            expect("a fresh install: the Wallets screen asks one thing", shown("walletsPage") + " " + shown("quickSetup"), "true true")
+            expect("...naming the network", prop("quickSetupTitle", "text"), "Connect to stagenet")
+            expect("...recommended in one tap, or customise", [shown("quickSetupRecommended"), prop("quickSetupRecommended", "text"),
+                   shown("quickSetupCustomise")], [true, "Use recommended", true])
+            expect("...nothing else to press yet", shown("addWalletButton"), false)
             expect("...no first-run screen", shown("torUsePage"), "<no torUsePage>")
-            expect("the network, picked in the header", prop("networkPicker", "displayText") + " " + prop("networkPicker", "enabled"), "stagenet true")
+            expect("the network, picked in the Network sheet", prop("networkPicker", "displayText") + " " + prop("networkPicker", "enabled"), "stagenet true")
+            expect("...the chip says network and state", prop("networkChip", "text"), "stagenet · Not set up")
             expect("...not on the Wallets screen", shown("networkBox"), "<no networkBox>")
             expect("create and restore wait for it", ["newWalletButton", "restoreSeedOpen", "restoreKeysOpen"].map(function (n) { return prop(n, "enabled") }),
                    [false, false, false])
-            click("nodeSetupButton")
+            click("quickSetupCustomise")
         },
         function (v) {
-            expect("Open Node opens the sheet", shown("nodeSheet"), true)
+            expect("Customise opens the Network sheet", shown("nodeSheet") + " " + prop("nodeSheet", "title"), "true Network")
             expect("...saying it isn't saved", shown("nodeSetupSheetNotice") + " " + prop("nodeSetupSheetNotice", "title"), "true Not saved for stagenet yet")
             expect("...for this network", prop("nodeNetworkLine", "text"), "For stagenet. Each network has its own setting.")
             expect("...in the shared words", prop("torUseIntro", "text"), v.torUseIntro)
@@ -225,14 +229,15 @@ Item {
         function (v) {
             expect("Save stores the checked mode", fake.last("setTorUse"), ["setTorUse", "identifying"])
             expect("...then the node on screen", saved(), { mode: "remote", source: "default", proxy: "" })
-            expect("...and closes the sheet; the notice goes", shown("nodeSheet") + " " + shown("nodeSetupNotice"), "false false")
-            expect("create is offered", prop("newWalletButton", "enabled"), true)
+            expect("...and closes the sheet; the question goes", shown("nodeSheet") + " " + shown("quickSetup"), "false false")
+            expect("create is offered, through Add wallet", prop("newWalletButton", "enabled") + " " + shown("addWalletButton"), "true true")
             v.torUseAnswered = false
             tor({ torUse: "all", torUseChosen: false, existing: true })
         },
         function (v) {
-            expect("existing: the notice once more", shown("nodeSetupNotice"), true)
-            click("nodeSettingsButton")
+            expect("existing: the question once more", shown("quickSetup"), true)
+            expect("...recommending Everything, never weaker than stored", [v.recommendedTorUse, prop("quickSetupText", "text").indexOf("keep using Tor for everything") >= 0], ["all", true])
+            click("networkChip")
         },
         function (v) {
             expect("...its routing checked", checks("torUse_"), [false, true, false])
@@ -253,24 +258,25 @@ Item {
             v.torUseAnswered = false
         },
         function (v) {
-            expect("...and the notice never shows again", shown("nodeSetupNotice"), false)
+            expect("...and the question never shows again", shown("quickSetup"), false)
             v.torUseAnswered = true
             fake.networksJson = JSON.stringify({ networks: ["mainnet", "stagenet"], active: "mainnet" })
             tor({ torUse: "identifying", torUseChosen: false, network: "mainnet" })
         },
         function (v) {
-            expect("another network asks for itself", shown("nodeSetupNotice") + " " + prop("nodeSetupNotice", "title"), "true Set up Node for mainnet")
+            expect("another network asks for itself", shown("quickSetup") + " " + prop("quickSetupTitle", "text"), "true Connect to mainnet")
             expect("...the header shows it", prop("networkPicker", "displayText"), "mainnet")
             fake.networksJson = JSON.stringify({ networks: ["mainnet", "stagenet"], active: "stagenet" })
             tor({ torUse: "none", torUseChosen: true, network: "stagenet" })
         },
         function (v) {
-            expect("back on stagenet: chosen there", shown("nodeSetupNotice") + " " + prop("networkPicker", "displayText"), "false stagenet")
+            expect("back on stagenet: chosen there", shown("quickSetup") + " " + prop("networkPicker", "displayText"), "false stagenet")
             fake.torUseJson = ""
         },
         function (v) {
-            expect("an older backend: no notice", shown("nodeSetupNotice") + " " + shown("walletsPage"), "false true")
-            expect("no wallet open: said once, under the title", [shown("syncChip"), prop("statusLine", "text")], [false, "No wallet open"])
+            expect("an older backend: no question", shown("quickSetup") + " " + shown("walletsPage"), "false true")
+            expect("the title's line says what the app is", prop("walletSubtitle", "text"), "Private payments: hold, send and receive Monero.")
+            expect("...no wallet pill with nothing open", shown("walletPill"), false)
             expect("...and no choice in the node sheet", v.torUse, "")
             tor({ torUse: "identifying", torUseChosen: false })
             fake.statusJson = JSON.stringify({ state: "opening" })
@@ -281,7 +287,7 @@ Item {
             tor({ torUse: "identifying", torUseChosen: false, existing: false })
         },
         function (v) {
-            click("nodeSetupButton")
+            click("quickSetupCustomise")
         },
         function (v) {
             click("sourceOwn")
@@ -340,6 +346,40 @@ Item {
                                                    trusted: false, mode: "remote", source: "default", network: "stagenet" })
             fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", tor: { state: "connecting", progress: 40, answered: true } })
             v.openSheet("node")
+        },
+        function (v) {
+            expect("a failed dial with no Tor reason is Unreachable", v.chipState(), "Unreachable")
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", route: "proxied", error: "waiting for Tor (bootstrapping, 40%)" })
+        },
+        function (v) {
+            expect("Tor still starting: connecting, not unreachable", [v.chipState(), v.plainNodeLine()],
+                   ["Connecting over Tor 40%", "Starting Tor to reach the node (40%)."])
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", route: "proxied", error: "waiting for Tor (connecting, 0%)" })
+        },
+        function (v) {
+            expect("...no 0% while Tor has nothing to report", v.chipState(), "Connecting over Tor…")
+            fake.statusJson = JSON.stringify({ state: "syncing", wallet: "w", network: "stagenet", route: "catch_up", connected: false,
+                                               synchronized: true, waitingForTor: true })
+        },
+        function (v) {
+            expect("caught up directly, switching to Tor: moving, not disconnected", v.chipState(), "Moving to Tor…")
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: false, synchronized: true })
+        },
+        function (v) {
+            expect("...reconnecting over Tor: connecting, coloured like a wait, not a failure", [v.chipState(), String(v.chipColor()) === String(v.chipColorFor("Waiting for Tor"))],
+                   ["Connecting over Tor…", true])
+            v.connectGrace = false
+        },
+        function (v) {
+            expect("...still gone after the grace period: Not connected", v.chipState(), "Not connected")
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: true, synchronized: true })
+        },
+        function (v) {
+            expect("...and back: Over Tor", v.chipState(), "Over Tor")
+            fake.statusJson = JSON.stringify({ state: "no_wallet" })
+            v.openSheet("node")   // opening a wallet above closed it
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", tor: { state: "connecting", progress: 40, answered: true } })
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", tor: { state: "connecting", progress: 40, answered: true } })
         },
         function (v) {
             expect("a seeded record: public sources, picked for you", prop("sourcePublic", "checked") + " " + prop("publicPicked", "checked"), "true true")
@@ -498,7 +538,7 @@ Item {
         function (v) {
             expect("a job in flight locks the sheet", ["identifying", "all", "none"].map(function (m) { return prop("torUse_" + m, "enabled") })
                    .concat([prop("sourceOwn", "enabled"), prop("saveNodeButton", "enabled")]), [false, false, false, false, false])
-            expect("...saying why", shown("torUseLocked") && prop("torUseLocked", "text"), "Close your open accounts to change this.")
+            expect("...saying why", shown("torUseLocked") && prop("torUseLocked", "text"), "Close the wallet to change this.")
             fake.busy = false
             var kinds = {}
             ;["http://127.0.0.1:18081", "http://localhost:18081", "http://192.168.1.4:18089", "http://10.0.0.2:18089", "http://[::1]:18081",
@@ -526,7 +566,7 @@ Item {
         },
         function (v) {
             expect("catching up says so", prop("torRouteLine", "text"), "Catching up directly. Sends wait until the wallet has moved to Tor.")
-            expect("...and so does the chip, not the Tor node's check", prop("nodeChip", "text"), "catching up directly")
+            expect("...and so does the chip, in words", prop("networkChip", "text"), "stagenet · Catching up 0%")
             expect("...sends wait", shown("sendWaitNote") + " " + prop("reviewButton", "enabled"), "true false")
             fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "waiting_for_tor", onTor: false,
                                                waitingForTor: true, torUse: "identifying", connected: false })
@@ -534,11 +574,13 @@ Item {
         function (v) {
             expect("waiting for Tor says so", prop("torRouteLine", "text"), "Waiting for Tor. Nothing is fetched or sent until it is ready.")
             fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", onTor: true,
-                                               waitingForTor: false, torUse: "identifying", connected: true })
+                                               waitingForTor: false, torUse: "identifying", connected: true, synchronized: true })
         },
         function (v) {
-            expect("on Tor", prop("torRouteLine", "text"), "Over Tor")
-            expect("...the chip names the Tor node", prop("nodeChip", "text"), "node over Tor 900ms")
+            expect("on Tor: the chip says it, no extra line", [prop("networkChip", "text"), shown("torRouteLine")], ["stagenet · Over Tor", false])
+            expect("...its detail names the Tor node", v.chipDetail().indexOf("over Tor · 900ms") > 0, true)
+            expect("...the open wallet as a pill, not under the title", [prop("walletPillName", "text"), shown("walletPill"),
+                   prop("walletSubtitle", "text")], ["w", true, "Private payments: hold, send and receive Monero."])
             expect("...sends open", shown("sendWaitNote") + " " + prop("reviewButton", "enabled"), "false true")
             expect("a node that isn't holding payments: no notice", shown("nodeHoldsSendsNotice"), false)
             fake.sendStatusJson = JSON.stringify({ state: "sent", txids: "ab12" })
@@ -552,7 +594,8 @@ Item {
             expect("your node holding payments: the notice, with the node's reason", [shown("nodeHoldsSendsNotice"),
                    prop("nodeHoldsSendsNotice", "message")], [true, "No Tor peer yet. Payments wait in the node until one connects. "
                    + "In Activity they show as pending, and they don't go out over the ordinary network."])
-            expect("...a send says it waits", prop("sendSentLine", "text"), "Handed to your node, which holds it until it reaches Tor. txid: ab12")
+            expect("...a send says it waits", [prop("sendState", "text"), prop("sendSentLine", "text"), prop("sentTxid", "text")],
+                   ["Waiting in your node", "Handed to your node, which holds it until it reaches Tor.", "Transaction ab12"])
             click("nodeHoldsSendsButton")
             fake.nodeHealthJson = JSON.stringify({ reachable: true, height: 10, mode: "local",
                 local: { state: "running", txProxy: "on", txProxyWaiting: true }, sends: { localSends: "servers", sendNode: {} } })
@@ -564,8 +607,8 @@ Item {
             fake.nodeHealthJson = JSON.stringify({ reachable: true, height: 10, mode: "local", local: { state: "running", txProxy: "on", txProxyWaiting: false } })
         },
         function (v) {
-            expect("your node on Tor: no notice, and a send is broadcast", [shown("nodeHoldsSendsNotice"), prop("sendSentLine", "text")],
-                   [false, "Broadcast. txid: ab12"])
+            expect("your node on Tor: no notice, and a send went out", [shown("nodeHoldsSendsNotice"), prop("sendState", "text"), prop("sendSentLine", "text")],
+                   [false, "Sent", "It is on its way; it shows in Activity."])
             fake.sendStatusJson = "{}"
             fake.nodeHealthJson = JSON.stringify({ reachable: true, height: 2000, route: "proxied", rttMs: 900, mode: "remote" })
             fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "direct", torUse: "none", connected: true })
@@ -611,6 +654,134 @@ Item {
                    sv && form ? Math.round(form.mapToItem(sv, form.width, 0).x) <= sv.width - sv.effectiveScrollBarWidth : "<none>", true)
             v.closeSheets()
             scene.height = 900
+            tor({ torUse: "none", torUseChosen: false, existing: true })
+            v.torUseAnswered = false
+        },
+        function (v) {
+            expect("an install that connected directly: said, and Tor recommended", [shown("quickSetup"),
+                   prop("quickSetupText", "text").indexOf("This wallet connected directly so far.") === 0, v.recommendedTorUse], [true, true, "identifying"])
+            v.openSheet("node")
+        },
+        function (v) {
+            expect("...the Network sheet says it too, with the way out", shown("upgradedDirectNotice"), true)
+            expect("...Nothing stays checked until the person picks", checks("torUse_"), [false, false, true])
+            click("upgradedUseRecommended")
+        },
+        function (v) {
+            expect("one tap stores Only what identifies you", fake.last("setTorUse"), ["setTorUse", "identifying"])
+            expect("...and closes the sheet", shown("nodeSheet") + " " + shown("quickSetup"), "false false")
+            tor({ torUse: "identifying", torUseChosen: true })
+            v.openSheet("node")
+        },
+        function (v) {
+            click("torUse_all")
+        },
+        function (v) {
+            expect("a stored click says it was saved", prop("torUseSavedLine", "text"), "Saved for stagenet. It applies when a wallet opens.")
+            v.closeSheets()
+            expect("amounts without trailing zeros", ["0.001000000000", "1.000000000000", "12", "", "0.000030500000"].map(v.trimXmr),
+                   ["0.001", "1.0", "12", "", "0.0000305"])
+            expect("another app's label: the app, then what it wrote", [v.appLabel("muster:req-cb21"), v.labelRest("muster:req-cb21"),
+                   v.appLabel("Primary account"), v.appLabel("rent")], ["muster", "req-cb21", "", ""])
+            fake.historyJson = JSON.stringify({ rows: [{ direction: "in", subaddrIndex: 1, txid: "a", amount: "1", amountXmr: "1.000000000000",
+                                                         confirmations: 3, timestamp: 1 }] })
+            fake.receiveJson = JSON.stringify({ address: "5main", subaddresses: [
+                { index: 0, address: "5main", label: "Primary account" }, { index: 1, address: "7paid", label: "rent" },
+                { index: 2, address: "7app", label: "muster:share" }, { index: 3, address: "7fresh", label: "" }] })
+        },
+        function (v) {
+            expect("Receive leads with the newest address nobody paid or another app owns", v.freshSubaddress, 3)
+            expect("...and knows the wallet's own addresses", [v.ownAddressIndex("5main"), v.ownAddressIndex(" 7fresh "), v.ownAddressIndex("8other")], [0, 3, -1])
+            expect("the list: main address, then newest first", v.receiveRows.map(function (r) { return r.index }), [0, 3, 2, 1])
+            expect("...titles in words", [v.addressTitle(v.receiveRows[0]), v.addressTitle(v.receiveRows[2]), v.addressTitle(v.receiveRows[1])],
+                   ["Main address", "Muster · share", "Address 3"])
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: true, synchronized: true })
+            v.selectTab(2)
+            v.openSheet("addresses")
+            v.createAddress("for Ann")
+        },
+        function (v) {
+            expect("creating an address says it waits", [v.creatingAddress, shown("creatingAddressLine"), prop("createAddressButton", "text")],
+                   [true, true, "Creating…"])
+            var r = JSON.parse(fake.receiveJson); r.subaddresses.push({ index: 4, address: "7ann", label: "for Ann" }); fake.receiveJson = JSON.stringify(r)
+        },
+        function (v) {
+            expect("...until it shows, at the top, marked new", [v.creatingAddress, v.justCreated, v.receiveRows[1].index], [false, 4, 4])
+            v.saveLabel(2, "Shop")
+        },
+        function (v) {
+            expect("saving a label says it waits", v.savingLabelIndex, 2)
+            var r = JSON.parse(fake.receiveJson); r.subaddresses[2].label = "Shop"; fake.receiveJson = JSON.stringify(r)
+        },
+        function (v) {
+            expect("...until the label is in", v.savingLabelIndex, -1)
+            expect("Receive picks addresses from a dropdown; the list is in its own sheet", [shown("addressPicker"), shown("manageAddressesSheet")], [true, true])
+            v.closeSheets()
+            fake.statusJson = JSON.stringify({ state: "no_wallet" })
+            setText("createLabelField", "left over")
+            v.openSheet("create")
+        },
+        function (v) {
+            expect("Create starts with an empty description", prop("createLabelField", "text"), "")
+            v.closeSheets()
+            fake.lastError = "open: something old"
+            v.openWalletNamed("test")
+        },
+        function (v) {
+            expect("a sheet hides the page's error line", shown("errorLine"), false)
+            fake.lastError = ""
+            find(view.item, "openPasswordField", 0).text = "nope"
+            click("openButton")
+        },
+        function (v) {
+            expect("Open waits in its sheet", [shown("openWalletSheet"), v.sheetJob, prop("openButton", "text")], [true, "open", "Opening…"])
+            expect("...keeping what was typed, locked, so the field doesn't flash empty",
+                   [prop("openPasswordField", "text"), prop("openPasswordField", "enabled")], ["nope", false])
+            fake.lastJobJson = JSON.stringify({ kind: "open", state: "failed", error: "invalid password" })
+        },
+        function (v) {
+            expect("...and shows the failure there, in words", [shown("openWalletSheet"), prop("openSheetError", "text"), v.sheetJob],
+                   [true, "Wrong password. Try again.", ""])
+            expect("...and the failed password is cleared to retype", [prop("openPasswordField", "text"), prop("openPasswordField", "enabled")], ["", true])
+            click("openButton")
+        },
+        function (v) {
+            fake.lastJobJson = JSON.stringify({ kind: "open", state: "done", error: "" })
+        },
+        function (v) {
+            expect("a job that succeeds closes its sheet", [shown("openWalletSheet"), v.sheetError], [false, ""])
+            expect("friendly errors", [v.friendlyError("create: wallet already exists"), v.friendlyError("restore: invalid seed"), v.friendlyError("open: disk full")],
+                   ["A wallet with this name already exists. Choose another name.", "That recovery phrase isn't valid. Check the 25 words.", "Disk full"])
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: true, synchronized: true })
+            v.selectTab(4)
+        },
+        function (v) {
+            expect("Settings: the wallet's actions open sheets, no password fields on the page",
+                   [shown("changePasswordOpen"), shown("secretsOpen"), shown("oldPasswordField"), shown("revealPasswordField")], [true, true, false, false])
+            click("secretsOpen")
+        },
+        function (v) {
+            expect("the secrets sheet asks for the password", [shown("secretsSheet"), shown("revealPasswordField"), prop("revealSeedButton", "enabled")], [true, true, false])
+            setText("revealPasswordField", "nope")
+            click("revealSeedButton")
+        },
+        function (v) {
+            expect("a wrong password says so in the sheet", [prop("secretsError", "text"), v.shownSecret], ["Wrong password. Try again.", ""])
+            v.closeSheets()
+            click("changePasswordOpen")
+        },
+        function (v) {
+            setText("oldPasswordField", "a"); setText("newPasswordField", "b"); setText("newPasswordRepeatField", "c")
+        },
+        function (v) {
+            expect("change waits for matching new passwords", prop("changePasswordButton", "enabled"), false)
+            setText("newPasswordRepeatField", "b")
+        },
+        function (v) {
+            expect("...then it can change", prop("changePasswordButton", "enabled"), true)
+            v.closeSheets()
+            expect("no forgetWallet in the backend: no Forget offered", v.canForget, false)
+            fake.statusJson = JSON.stringify({ state: "no_wallet" })
         },
         // ---- monero.wallet.send: another app fills the Send tab ----
         function (v) {
@@ -633,7 +804,7 @@ Item {
         function (v) {
             expect("a wallet opens: the held fill lands in Send", [v.page, prop("sendAddressField", "text"), prop("sendAmountField", "text")],
                    [1, payTo, "0.0005"])
-            expect("...saying who filled it", [shown("sendFilledBy"), prop("sendFilledBy", "text").indexOf("Filled in by muster.") === 0], [true, true])
+            expect("...saying who filled it", [shown("sendFilledBy"), prop("sendFilledBy", "message").indexOf("Filled in by muster.") === 0], [true, true])
             expect("...and nothing was sent", fake.last("prepareSend"), null)
             setText("sendAmountField", "0.0006")
         },
@@ -701,7 +872,7 @@ Item {
             expect("...the sheet names who prepared it, from the backend's record", [shown("reviewRequester"), prop("reviewRequester", "text").indexOf("Prepared by muster.") === 0],
                    [true, true])
             expect("...and the form is hidden", ["sendAddressField", "sendAmountField", "priorityRow", "reviewButton"].map(shown), [false, false, false, false])
-            expect("...the sheet shows what is being approved", prop("previewAmount", "text"), "Amount: 0.25 XMR")
+            expect("...the sheet shows what is being approved", prop("previewAmount", "text"), "0.25 XMR")
             raise("rv5", "monero.wallet.review_send", { requestId: "s3" })
             expect("...a second one meanwhile is busy", answer("rv5"), [false, "busy"])
             sendState("sent", { txids: "ab12,cd34" })

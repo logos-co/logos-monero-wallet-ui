@@ -1,0 +1,19 @@
+# Decisions: Monero Wallet UX pass (fork xAlisher/logos-monero-wallet-ui, branch feat/ux-pass)
+
+Dogfooded on Basecamp 0.4.0-rc.3, stagenet, 2026-11-30, and compared with the wallet apps merged on 2026-11-27 (Bitcoin #33, Ethereum #44, Keys #34, Keycard, Signer). One file per decision.
+
+- [ADR-0001: Frame: title row and a 560 column](0001-frame-and-560-column.md)
+- [ADR-0002: One network chip, and the Network sheet](0002-network-chip.md)
+- [ADR-0003: First visit: Use recommended, or Customise](0003-first-visit-one-tap.md)
+- [ADR-0004: Amounts without trailing zeros](0004-amounts.md)
+- [ADR-0005: Close wallet stays in the title row](0005-close-stays-in-the-chrome.md)
+- [ADR-0006: Wallets: Add wallet, cards, open by tap](0006-wallets-list.md)
+- [ADR-0007: Balance tab](0007-balance.md)
+- [ADR-0008: Send: framed blocks, a reason, a confirm card and a result card](0008-send.md)
+- [ADR-0009: Receive: a fresh address first, one copy, readable app labels](0009-receive.md)
+- [ADR-0010: Network sheet: one recommendation, the node's state, plain words](0010-network-sheet.md)
+- [ADR-0011: Use Tor for: say it was saved; your own Tor behind a link](0011-tor-saved-and-advanced.md)
+- [ADR-0012: Activity: a card per payment](0012-activity.md)
+- [ADR-0013: One error, one place](0013-one-error-one-place.md)
+- [ADR-0014: Change password and the recovery phrase in sheets](0014-wallet-actions-in-sheets.md)
+- [ADR-0015: Forget a wallet, behind a warning](0015-forget-a-wallet.md)
