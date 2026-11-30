@@ -29,6 +29,19 @@ Item {
     // answering ok for that one would tell the requester it has wallet A when it has wallet B.
     property string unlockRequestId: ""
     property string unlockWallet: ""
+    // A send another app asked us to fill in (monero.wallet.send): { address, amount, by, at }. It
+    // goes into the Send tab as if typed, for the person to review and send here; the request
+    // itself sends nothing. Held until a wallet is open when none is yet, but only for
+    // pendingSendTtlMs and only on the network it arrived on: a fill that turns up long after the
+    // request, or on another network, is one the person no longer connects with who asked.
+    property var pendingSend: null
+    readonly property int pendingSendTtlMs: 10 * 60 * 1000
+    // Who filled the Send fields, and with what. The "Filled in by" line shows while the fields
+    // still hold exactly that, so typing over either takes the attribution away with it.
+    property string filledBy: ""
+    property string filledAddress: ""
+    property string filledAmount: ""
+    readonly property bool showFilledBy: filledBy !== "" && sendAddr.text === filledAddress && sendAmt.text === filledAmount
     property string shownSecret: ""
     property string secretKind: ""
     // Receive-tab selection and the inline label editor.
@@ -141,10 +154,30 @@ Item {
         function onViewModuleReadyChanged(moduleName, isReady) {
             if (moduleName === "monero_wallet_ui") root.ready = isReady && root.backend !== null
         }
-        // We PROVIDE both Monero capabilities. Another app (a receive-only till, a companion)
-        // can ask this wallet to unlock or to bring wallet management up. The one we ask for is
+        // We PROVIDE three Monero capabilities. Another app (a receive-only till, a companion)
+        // can ask this wallet to unlock, to bring wallet management up, or to fill in a send. The one we ask for is
         // monero.node.configure: the local node has its own app.
         function onIntentRequested(requestId, intent, params, requesterName) {
+            if (intent === "monero.wallet.send") {
+                // Strings only: String(null) is "null", which would pass as an address, and a
+                // number has already lost the exact amount the requester meant.
+                var to = params && typeof params.address === "string" ? params.address.trim() : ""
+                var amt = params && typeof params.amount === "string" ? params.amount.trim() : ""
+                // the Send form's own rule for an amount (at most 12 places), and more than zero
+                if (to === "" || /\s/.test(to) || to.length > 256
+                    || !/^[0-9]*\.?[0-9]{1,12}$/.test(amt) || !/[1-9]/.test(amt)) {
+                    logos.respond(requestId, false, ({}), "bad_request"); return
+                }
+                if (root.walletOpen && root.viewOnly) { logos.respond(requestId, false, ({}), "view-only wallet"); return }
+                // Never overwrite a send already on screen. Fields typed but not yet reviewed ARE
+                // replaced: nothing was sent from them, and the person reviews the new ones.
+                if (root.sendOpen) { logos.respond(requestId, false, ({}), "busy"); return }
+                root.pendingSend = { address: to, amount: amt, by: String(requesterName || ""),
+                                     at: Date.now(), network: root.activeNetwork }
+                if (root.walletOpen) root.fillPendingSend()
+                logos.respond(requestId, true, ({}), "")   // arriving IS the request; handoff keeps the user here
+                return
+            }
             if (intent === "monero.accounts.manage") {
                 if (root.walletOpen) root.selectTab(4)  // Settings holds management once open
                 logos.respond(requestId, true, ({}), "")   // arriving IS the request; handoff keeps the user here
@@ -272,6 +305,7 @@ Item {
     onActiveNetworkChanged: {
         root.resetNodeForm()
         torUseAnswered = false; torUseNote = ""; nodeSetupNote = ""
+        root.pendingSend = null   // an address for one network is no use on another
     }
     // The header's network picker: only while no wallet is open, opening or closing.
     readonly property bool canPickNetwork: ready && !torUseLocked
@@ -305,6 +339,23 @@ Item {
     // page is in the visible scene, and a text-click on a TabButton is not a reliable switch.
     property int page: 0            // 0 Home, 1 Send, 2 Receive, 3 Activity, 4 Settings
     function selectTab(i) { root.page = i; tabs.currentIndex = i }
+    // Put a requested send into the Send tab (monero.wallet.send) and show it. The person
+    // still presses Review, checks the address and amount, and confirms: nothing else sends.
+    // A held fill is dropped, not applied, once it is older than pendingSendTtlMs, when the
+    // network changed under it, or when the wallet that opened cannot spend.
+    function fillPendingSend() {
+        var p = root.pendingSend
+        root.pendingSend = null
+        if (!p || root.viewOnly || root.sendOpen) return
+        if (Date.now() - p.at > root.pendingSendTtlMs || p.network !== root.activeNetwork) return
+        sendAddr.text = p.address
+        sendAmt.text = p.amount
+        root.filledBy = p.by
+        root.filledAddress = p.address
+        root.filledAmount = p.amount
+        root.selectTab(1)   // Send
+    }
+    function clearFilledBy() { root.filledBy = ""; root.filledAddress = ""; root.filledAmount = "" }
     // The wallet forms are sheets, so there is no page index to select any more. One named
     // entry point instead — for a driver, and for the intent handler above.
     function selectNetwork(network) {
@@ -607,7 +658,15 @@ Item {
         openWalletSheet.close(); createSheet.close(); seedSheet.close()
         keysSheet.close(); nodeSheet.close()
     }
-    onWalletOpenChanged: { root.hideSecret(); if (root.walletOpen) root.closeSheets() }
+    onWalletOpenChanged: {
+        root.hideSecret()
+        if (root.walletOpen) { root.closeSheets(); if (root.pendingSend) root.fillPendingSend() }
+        else {
+            // A fill belongs to the wallet it was shown in: never carry it, unattributed, into the next.
+            if (root.showFilledBy) { sendAddr.text = ""; sendAmt.text = "" }
+            root.clearFilledBy()
+        }
+    }
     onPageChanged: if (root.page !== 4) root.hideSecret()
 
     ColumnLayout {
@@ -849,6 +908,11 @@ Item {
             ColumnLayout {
                 spacing: 8
                 LogosText { visible: root.viewOnly; text: "This is a view-only wallet; it cannot spend." }
+                // Another app filled these (monero.wallet.send). Said above the fields, so the
+                // person reads who asked before reading what, and gone once they type over either.
+                LogosText { objectName: "sendFilledBy"; visible: root.showFilledBy; textFormat: Text.PlainText
+                            wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.warning
+                            text: "Filled in by " + (root.filledBy || "another app") + ". Check the address and amount: nothing is sent unless you review and confirm here." }
                 LogosTextField { id: sendAddr; objectName: "sendAddressField"; placeholderText: "Destination address"; Layout.fillWidth: true; enabled: !root.viewOnly && !root.sendOpen }
                 LogosTextField { id: sendAmt; objectName: "sendAmountField"; placeholderText: "Amount (XMR)"; Layout.fillWidth: true; enabled: !root.viewOnly && !root.sendOpen
                             validator: RegularExpressionValidator { regularExpression: /^[0-9]*\.?[0-9]{0,12}$/ } }

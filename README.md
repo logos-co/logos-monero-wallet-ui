@@ -37,14 +37,27 @@ offline signing.
 
 ## Intents
 
-The app **provides** both Monero capabilities so another app can reach this wallet:
+The app **provides** three Monero capabilities so another app can reach this wallet:
 
 | intent | shape |
 |---|---|
 | `monero.wallet.unlock` | `{ wallet }` — opens the password sheet for that wallet, answers when the open settles |
 | `monero.accounts.manage` | `handoff: true` — brings wallet management up and leaves the user here |
+| `monero.wallet.send` | `{ address, amount }`, `handoff: true` — fills the Send tab with that address and amount and shows it, under a line saying which app filled it. The person presses Review, checks and confirms here; the request itself sends nothing. Answers on arrival (see below) |
 
-Of those two it **uses** neither: managing wallets is a screen here, not a trip to a second app. A self-provided
+`monero.wallet.send` in detail:
+
+- Both params are **strings**. `amount` is XMR with at most 12 decimal places (`"0.0005"`), never a float.
+- **`bad_request`**: a missing or non-string param, an address that is empty, contains whitespace or is over 256
+  characters, or an amount that fails the Send form's pattern or is zero. The address is checked against the
+  active network when the person presses Review, by `prepare_send`.
+- **`view-only wallet`**: the open wallet cannot spend. **`busy`**: a send is on screen; it is never overwritten.
+  Address and amount typed but not yet reviewed *are* replaced.
+- **ok** otherwise. With no wallet open, the fill waits for one, but only for ten minutes and only on the network
+  it arrived on; after that, or if the wallet that opens is view-only, it is dropped.
+- It is not published to the web (`"web"` is not set), so a `basecamp://` link cannot raise it.
+
+Of those three it **uses** none: managing wallets is a screen here, not a trip to a second app. A self-provided
 intent would dispatch to itself anyway, and the shell raises a chooser for every other case.
 
 It **uses** `monero.node.configure`: the node sheet's **Open Monero Node…** hands off to the

@@ -2,6 +2,7 @@ import QtQuick
 
 // Drives the view through its node and Tor states against a fake backend: the first-run choice, the
 // node sheet's own node or public sources, what Save stores for each, and an open wallet's route.
+// Also the intents other apps raise at it (monero.wallet.send).
 // Prints STATES-OK, or STATES-FAIL with the cases that disagree.
 Item {
     id: scene
@@ -16,7 +17,9 @@ Item {
         function module(name) { return fake }
         function isViewModuleReady(name) { return true }
         function request(intent, params, cb) { requests = requests.concat([{ intent: intent, params: params }]); lastCallback = cb }
-        function respond(id, ok, result, error) {}
+        // Every answer the view gave an intent, in order: { id, ok, result, error }.
+        property var responses: []
+        function respond(id, ok, result, error) { responses = responses.concat([{ id: id, ok: ok, result: result, error: error }]) }
         function watch(reply, ok, err) { ok(reply) }
     }
 
@@ -143,6 +146,19 @@ Item {
     }
     function checks(prefix) { return ["identifying", "all", "none"].map(function (m) { return prop(prefix + m, "checked") }) }
     function tor(o) { fake.torUseJson = JSON.stringify(o) }
+    // Raise an intent as another app would, and read what the view answered it.
+    function raise(id, intent, params, by) { logos.intentRequested(id, intent, params, by || "muster") }
+    function answer(id) {
+        for (var i = logos.responses.length - 1; i >= 0; i--)
+            if (logos.responses[i].id === id) return [logos.responses[i].ok, logos.responses[i].error]
+        return "<no answer to " + id + ">"
+    }
+    function walletOpen(extra) {
+        var o = { state: "ready", wallet: "w", network: "stagenet", route: "direct", torUse: "none", connected: true }
+        for (var k in (extra || {})) o[k] = extra[k]
+        fake.statusJson = JSON.stringify(o)
+    }
+    readonly property string payTo: "5" + "A".repeat(94)
 
     readonly property string onion: "http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuv.onion:18081"
     readonly property var steps: [
@@ -569,6 +585,72 @@ Item {
                    sv && form ? Math.round(form.mapToItem(sv, form.width, 0).x) <= sv.width - sv.effectiveScrollBarWidth : "<none>", true)
             v.closeSheets()
             scene.height = 900
+        },
+        // ---- monero.wallet.send: another app fills the Send tab ----
+        function (v) {
+            setText("sendAddressField", ""); setText("sendAmountField", "")
+            raise("ws1", "monero.wallet.send", { address: null, amount: "0.0005" })
+            raise("ws2", "monero.wallet.send", { address: payTo, amount: 0.0005 })
+            raise("ws3", "monero.wallet.send", { address: payTo, amount: "0.0000000000001" })
+            raise("ws4", "monero.wallet.send", { address: payTo, amount: "0.000" })
+            raise("ws5", "monero.wallet.send", { address: payTo + " x", amount: "1" })
+            raise("ws6", "monero.wallet.send", { address: payTo, amount: "0.0005" })
+        },
+        function (v) {
+            expect("send: a null address, a number, 13 places, zero, whitespace are bad requests",
+                   ["ws1", "ws2", "ws3", "ws4", "ws5"].map(answer), [[false, "bad_request"], [false, "bad_request"],
+                   [false, "bad_request"], [false, "bad_request"], [false, "bad_request"]])
+            expect("send with no wallet open: ok on arrival, held", [answer("ws6"), !!v.pendingSend], [[true, ""], true])
+            expect("...nothing filled yet", prop("sendAddressField", "text"), "")
+            walletOpen()
+        },
+        function (v) {
+            expect("a wallet opens: the held fill lands in Send", [v.page, prop("sendAddressField", "text"), prop("sendAmountField", "text")],
+                   [1, payTo, "0.0005"])
+            expect("...saying who filled it", [shown("sendFilledBy"), prop("sendFilledBy", "text").indexOf("Filled in by muster.") === 0], [true, true])
+            expect("...and nothing was sent", fake.last("prepareSend"), null)
+            setText("sendAmountField", "0.0006")
+        },
+        function (v) {
+            expect("typing over a filled field takes the attribution away", shown("sendFilledBy"), false)
+            fake.sendRequestId = "s1"
+            raise("ws7", "monero.wallet.send", { address: payTo, amount: "0.1" })
+        },
+        function (v) {
+            expect("a send on screen: busy, and not overwritten", [answer("ws7"), prop("sendAmountField", "text")], [[false, "busy"], "0.0006"])
+            fake.sendRequestId = ""
+            walletOpen({ watchOnly: true })
+        },
+        function (v) {
+            raise("ws8", "monero.wallet.send", { address: payTo, amount: "0.1" })
+            expect("a view-only wallet is refused", answer("ws8"), [false, "view-only wallet"])
+            walletOpen()
+        },
+        function (v) {
+            raise("ws9", "monero.wallet.send", { address: payTo, amount: "0.2" })
+            expect("with a wallet open: filled at once, typing replaced", [answer("ws9"), prop("sendAmountField", "text"), shown("sendFilledBy")],
+                   [[true, ""], "0.2", true])
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) {
+            expect("the wallet closes: the fill goes with it", [prop("sendAddressField", "text"), prop("sendAmountField", "text"), v.filledBy],
+                   ["", "", ""])
+            raise("ws10", "monero.wallet.send", { address: payTo, amount: "0.3" })
+            v.pendingSend.at -= 11 * 60 * 1000
+            walletOpen()
+        },
+        function (v) {
+            expect("a held fill older than ten minutes is dropped", [v.pendingSend, prop("sendAmountField", "text"), shown("sendFilledBy")], [null, "", false])
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) {
+            raise("ws11", "monero.wallet.send", { address: payTo, amount: "0.4" })
+            fake.networksJson = JSON.stringify({ networks: ["mainnet", "stagenet"], active: "mainnet" })
+        },
+        function (v) {
+            expect("a network change drops a held fill", v.pendingSend, null)
+            fake.networksJson = JSON.stringify({ networks: ["mainnet", "stagenet"], active: "stagenet" })
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         }
     ]
     property int step: 0
