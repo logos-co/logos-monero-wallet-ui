@@ -35,6 +35,7 @@ public:
     QString revealSeed(QString password) override;
     QString revealViewKey(QString password) override;
     void closeWallet() override;
+    void forgetWallet(QString name) override;
     void saveNodeConfig(QString configJson) override;
     QString setTorUse(QString mode) override;
     QString setLocalSends(QString via) override;

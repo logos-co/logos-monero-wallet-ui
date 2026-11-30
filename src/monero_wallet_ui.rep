@@ -81,6 +81,11 @@ class MoneroWalletUi
     SLOT(QString revealSeed(QString password))
     SLOT(QString revealViewKey(QString password))
     SLOT(void closeWallet())
+    // Remove a wallet for good (monero_wallet_backend.forget_wallet): its files and its registry
+    // entry. Refused by the backend while that wallet is open, opening or closing. Tracked like
+    // the other lifecycle calls, so it settles as lastJobJson kind "forget". The view warns first
+    // and asks for the name typed back: only the recovery phrase reaches the money again.
+    SLOT(void forgetWallet(QString name))
     // Point the active network at a different daemon. CUSTODIAN, and refused while a wallet is
     // open: wallet2 binds its daemon at init. Omit "password" to keep the stored one.
     SLOT(void saveNodeConfig(QString configJson))
