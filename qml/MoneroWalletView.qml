@@ -923,10 +923,24 @@ Item {
         }
         Loader { active: root.compact; visible: active; sourceComponent: headerActions; Layout.fillWidth: true }
 
-        LogosText { objectName: "torRouteLine"; visible: root.walletOpen && text !== ""; text: root.routeLine(); textFormat: Text.PlainText
-                    wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.textSecondary
-                    Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter }
 
+        // ================= A WALLET IS OPEN =================
+        LogosTabBar {
+            id: tabs; visible: root.walletOpen; Layout.fillWidth: true
+            // NOT `currentIndex: root.page`. TabBar assigns currentIndex itself on a click,
+            // which breaks a declarative binding for good — after the first click the pane
+            // still followed selectTab while the highlight stayed behind. The strip notifies,
+            // selectTab assigns both. No loop: assigning an unchanged index emits nothing.
+            onCurrentIndexChanged: root.selectTab(currentIndex)
+            LogosTabButton { text: "Balance" }
+            LogosTabButton { text: "Send" }
+            LogosTabButton { text: "Receive" }
+            LogosTabButton { text: "Activity" }
+            LogosTabButton { text: "Settings" }
+        }
+
+        // Notices and errors sit under the tab bar, so the title and the tabs never move when one
+        // comes or goes (ADR-0002).
         LogosNotice {
             objectName: "nodeHoldsSendsNotice"
             Layout.fillWidth: true
@@ -1094,21 +1108,6 @@ Item {
             }
         }
 
-        // ================= A WALLET IS OPEN =================
-        LogosTabBar {
-            id: tabs; visible: root.walletOpen; Layout.fillWidth: true
-            // NOT `currentIndex: root.page`. TabBar assigns currentIndex itself on a click,
-            // which breaks a declarative binding for good — after the first click the pane
-            // still followed selectTab while the highlight stayed behind. The strip notifies,
-            // selectTab assigns both. No loop: assigning an unchanged index emits nothing.
-            onCurrentIndexChanged: root.selectTab(currentIndex)
-            LogosTabButton { text: "Balance" }
-            LogosTabButton { text: "Send" }
-            LogosTabButton { text: "Receive" }
-            LogosTabButton { text: "Activity" }
-            LogosTabButton { text: "Settings" }
-        }
-
         StackLayout {
             visible: root.walletOpen
             Layout.fillWidth: true; Layout.fillHeight: true
@@ -1135,6 +1134,9 @@ Item {
                             text: root.balancesRead ? (root.trimXmr(balances.balanceXmr) + " XMR") : "— XMR" }
                 LogosText { objectName: "unlockedText"; visible: false; textFormat: Text.PlainText
                             text: root.balancesRead ? ("Available: " + root.trimXmr(balances.unlockedXmr) + " XMR") : "Available: —" }
+                // Catching up or waiting for Tor, said under the balance it limits, not above the tabs.
+                LogosText { objectName: "torRouteLine"; visible: root.walletOpen && text !== ""; text: root.routeLine(); textFormat: Text.PlainText
+                            wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.textSecondary }
                 RowLayout {
                     visible: root.balancesRead && balances.balance !== balances.unlocked
                     Layout.fillWidth: true
