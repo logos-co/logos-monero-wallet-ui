@@ -1055,7 +1055,7 @@ Item {
                 LogosText { text: "Wallets"; font.pixelSize: 18; font.weight: Theme.typography.weightBold }
                 Item { Layout.fillWidth: true }
                 LogosButton { objectName: "addWalletButton"; text: "Add wallet"
-                              variant: root.walletsOnNetwork.length === 0 ? LogosButton.Variant.Primary : LogosButton.Variant.Secondary
+                              variant: LogosButton.Variant.Primary
                               enabled: root.ready && !root.busy; onClicked: addWalletSheet.open() }
             }
 
