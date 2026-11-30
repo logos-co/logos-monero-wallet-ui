@@ -775,6 +775,7 @@ Item {
                 if (subs[i].index === root.savingLabelIndex && (subs[i].label || "") === root.savingLabelText) root.savingLabelIndex = -1
     }
     function appName(a) { return a ? a.charAt(0).toUpperCase() + a.slice(1) : "" }
+    function shortAddress(a) { var t = String(a || ""); return t.length > 24 ? t.slice(0, 10) + "…" + t.slice(-10) : t }
     function elideName(n) { return n.length > 20 ? n.slice(0, 19) + "…" : n }
     // The open wallet's description, as typed at Create: kept in the backend's registry (ADR-0006).
     readonly property string walletLabel: (status.meta && status.meta.label) ? String(status.meta.label) : ""
@@ -1332,18 +1333,70 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spacing.small
-                        LogosComboBox {
+                        // Two lines per address, the label and the address shortened (ADR-0009): a picker of its
+                        // own, styled as a LogosComboBox, since that one draws a single line.
+                        Rectangle {
                             id: addressPicker
                             objectName: "addressPicker"
                             Layout.fillWidth: true
-                            model: root.receiveRows.map(function (r) { return root.addressTitle(r) + (root.usedSubaddresses[r.index] ? " · received" : "") })
-                            readonly property int shownIndex: Math.max(0, root.receiveRows.findIndex(function (r) { return r.index === root.selectedIndex }))
-                            // Set, not bound: a new model and a pick both reset currentIndex.
-                            function showSelected() { currentIndex = shownIndex }
-                            onModelChanged: Qt.callLater(showSelected)
-                            onShownIndexChanged: Qt.callLater(showSelected)
-                            Component.onCompleted: showSelected()
-                            onActivated: function (i) { if (root.receiveRows[i]) backend.selectSubaddress(root.receiveRows[i].index); Qt.callLater(showSelected) }
+                            implicitHeight: 52
+                            radius: Theme.spacing.small
+                            color: Theme.palette.surface
+                            border.width: 1
+                            border.color: pickerHover.hovered || addressPopup.opened ? Theme.palette.textTertiary : Theme.palette.border
+                            HoverHandler { id: pickerHover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: addressPopup.opened ? addressPopup.close() : addressPopup.open() }
+                            Accessible.role: Accessible.ComboBox
+                            Accessible.name: "Address: " + root.addressTitle(root.selectedSub)
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
+                                spacing: Theme.spacing.small
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    LogosText { objectName: "addressPickerTitle"; Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText
+                                                text: root.addressTitle(root.selectedSub) + (root.usedSubaddresses[root.selectedIndex] ? " · received" : "") }
+                                    LogosText { Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText
+                                                color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText
+                                                text: root.shortAddress(root.selectedAddress) }
+                                }
+                                LogosText { text: "▾"; color: Theme.palette.textSecondary }
+                            }
+                            Popup {
+                                id: addressPopup
+                                objectName: "addressPopup"
+                                y: parent.height + 4
+                                width: parent.width
+                                height: Math.min(addressList.contentHeight + 8, 360)
+                                padding: 4
+                                background: Rectangle { color: Theme.palette.surface; radius: Theme.spacing.small
+                                                        border.width: 1; border.color: Theme.palette.border }
+                                contentItem: ListView {
+                                    id: addressList
+                                    clip: true
+                                    model: root.receiveRows
+                                    delegate: Rectangle {
+                                        id: pickRow
+                                        required property var modelData
+                                        width: ListView.view.width
+                                        implicitHeight: 48
+                                        radius: 4
+                                        color: modelData.index === root.selectedIndex || rowHover.hovered ? Theme.palette.background : "transparent"
+                                        HoverHandler { id: rowHover }
+                                        TapHandler { onTapped: { backend.selectSubaddress(pickRow.modelData.index); addressPopup.close() } }
+                                        ColumnLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                                            spacing: 0
+                                            LogosText { Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText
+                                                        font.weight: pickRow.modelData.index === root.selectedIndex ? Theme.typography.weightBold : Theme.typography.weightRegular
+                                                        text: root.addressTitle(pickRow.modelData) + (root.usedSubaddresses[pickRow.modelData.index] ? " · received" : "") }
+                                            LogosText { Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText
+                                                        color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText
+                                                        text: root.shortAddress(pickRow.modelData.address) }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         LogosButton { objectName: "manageAddressesButton"; text: "Manage addresses"; onClicked: manageAddressesSheet.open() }
                     }
@@ -1365,7 +1418,7 @@ Item {
                             // As in the Ethereum wallet's Receive: the QR centred, the whole address under it,
                             // and Copy as an icon right after it (ADR-0009).
                             QrView { objectName: "qrBox"; size: 200; Layout.alignment: Qt.AlignHCenter; Layout.topMargin: Theme.spacing.small
-                                     visible: !!qr && wantAmt.text === "" }
+                                     visible: !!qr && wantAmt.text === ""; Layout.bottomMargin: Theme.spacing.medium }
                             RowLayout {
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.maximumWidth: parent.width
@@ -1410,7 +1463,7 @@ Item {
                                 }
                             }
                             QrView { objectName: "qrBoxRequest"; size: 200; Layout.alignment: Qt.AlignHCenter; Layout.topMargin: Theme.spacing.small
-                                     visible: !!qr && wantAmt.text !== "" }
+                                     visible: !!qr && wantAmt.text !== ""; Layout.bottomMargin: Theme.spacing.medium }
                             RowLayout {
                                 visible: wantAmt.text !== ""
                                 Layout.alignment: Qt.AlignHCenter
@@ -1544,6 +1597,7 @@ Item {
             // Settings — wallet management and the remote node, where monero-wallet-gui keeps them.
             ScrollView {
                 id: settingsScroll
+                objectName: "settingsScroll"
                 clip: true
                 contentWidth: availableWidth
                 ColumnLayout {
@@ -1555,7 +1609,10 @@ Item {
                     // than four clicks into this tab.
                     LogosText { text: "Wallet"; font.pixelSize: 16 }
                     LogosText { text: "Change wallet password"; color: Theme.palette.textSecondary }
-                    RowLayout {
+                    // On a phone the fields and their buttons stack instead of running off the edge.
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.compact ? 1 : 3
                         LogosTextField { id: oldPw; objectName: "oldPasswordField"; placeholderText: "Current password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
                         LogosTextField { id: newPw; objectName: "newPasswordField"; placeholderText: "New password"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
                         LogosButton { objectName: "changePasswordButton"; text: "Change"; enabled: !root.busy && oldPw.text !== "" && newPw.text !== ""
@@ -1563,7 +1620,9 @@ Item {
                     }
 
                     LogosText { text: "Show seed & keys"; color: Theme.palette.textSecondary }
-                    RowLayout {
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.compact ? 1 : 3
                         LogosTextField { id: revealPw; objectName: "revealPasswordField"; placeholderText: "Password to reveal"; echoMode: TextInput.Password; Layout.fillWidth: true; Component.onCompleted: textInput.passwordMaskDelay = 0 }
                         LogosButton {
                             objectName: "revealSeedButton"; text: "Show seed"; enabled: revealPw.text !== "" && !root.viewOnly
@@ -1645,7 +1704,7 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.leftMargin: settingsNode.indent
                                 spacing: Theme.spacing.tiny
-                                LogosText { objectName: "settingsOwnAddress"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+                                LogosText { objectName: "settingsOwnAddress"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                                             color: Theme.palette.textSecondary; text: root.nodeCfg.url || "" }
                                 LogosText { objectName: "settingsOwnRoute"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap
                                             color: Theme.palette.textSecondary
@@ -1793,8 +1852,8 @@ Item {
                 LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
                             font.pixelSize: Theme.typography.secondaryText
                             text: "Tap one to receive on it. Give each payer their own; they all arrive in this wallet." }
-                LogosButton { objectName: "newAddressButton"; variant: LogosButton.Variant.Primary; text: "New address"; enabled: !root.creatingAddress
-                              onClicked: { subLabel.text = ""; newAddressRow.visible = !newAddressRow.visible; if (newAddressRow.visible) subLabel.forceActiveFocus() } }
+                LogosButton { objectName: "newAddressButton"; text: "New address"; enabled: !root.creatingAddress
+                              onClicked: { root.labelIndex = -1; subLabel.text = ""; newAddressRow.visible = !newAddressRow.visible; if (newAddressRow.visible) subLabel.forceActiveFocus() } }
             }
             // Who the address is for. Creating takes a few seconds: it says so, then the new address
             // shows at the top of the list, selected.
@@ -1863,7 +1922,7 @@ Item {
                             LogosCopyButton { value: subItem.modelData.address; Accessible.name: "Copy address " + subItem.modelData.index }
                             LogosLink { visible: !subItem.editing && !subItem.saving; text: "Label"; underline: false
                                         Accessible.name: "Edit label of address " + subItem.modelData.index
-                                        onActivated: { root.labelIndex = subItem.modelData.index; root.labelDraft = subItem.modelData.label || "" } }
+                                        onActivated: { newAddressRow.visible = false; root.labelIndex = subItem.modelData.index; root.labelDraft = subItem.modelData.label || "" } }
                         }
                         // Editing a label happens in its row, where the person is looking (ADR-0009).
                         RowLayout {
@@ -2030,10 +2089,10 @@ Item {
         columns: 2; columnSpacing: 10; rowSpacing: 6
         Layout.fillWidth: true
         LogosText { text: "Direct address"; color: Theme.palette.textSecondary }
-        LogosText { objectName: parent.prefix + "Url"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+        LogosText { objectName: parent.prefix + "Url"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                     color: Theme.palette.textSecondary; text: root.nodeCfg.url || "—" }
         LogosText { text: "Address over Tor"; color: Theme.palette.textSecondary }
-        LogosText { objectName: parent.prefix + "Onion"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+        LogosText { objectName: parent.prefix + "Onion"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                     color: Theme.palette.textSecondary; text: root.nodeCfg.onionUrl || "—" }
     }
 
@@ -2049,7 +2108,8 @@ Item {
         Layout.fillWidth: true
         spacing: Theme.spacing.tiny
         LogosText { text: "Which Tor"; font.weight: Theme.typography.weightBold }
-        RowLayout {
+        // A Flow: the radio, its state chip and Manage Tor wrap on a phone instead of widening the page.
+        Flow {
             Layout.fillWidth: true
             spacing: Theme.spacing.small
             LogosRadioButton { objectName: which.prefix + "BuiltInTor"; checkable: false; checked: which.choice === "tor"; enabled: !which.readOnly
@@ -2058,7 +2118,6 @@ Item {
                          text: root.torChipText(); color: root.torChipColor() }
             LogosLink { objectName: which.prefix + "ManageTor"; visible: which.choice === "tor"; text: "Manage Tor…"; underline: false
                         onActivated: root.manageTor() }
-            Item { Layout.fillWidth: true }
         }
         LogosLink { objectName: which.prefix + "AdvancedTor"; visible: !which.readOnly && which.choice === "tor" && !which.advanced
                     text: "Use your own Tor instead…"; underline: false; onActivated: which.advanced = true }
