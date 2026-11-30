@@ -17,3 +17,5 @@ One `LogosBadge` chip, as in the Bitcoin wallet: "<network> · <state>" with sta
 The tests read the chip (`networkChip`) instead of `syncChip` / `nodeChip` / `statusLine`. `nodeLine()` stays for the tooltip and Settings details.
 
 Revised after the walk-through: nothing that comes and goes sits between the title row and the tabs, so opening a wallet no longer makes the layout jump. The route line (catching up directly, waiting for Tor) moves into the Balance tab under the card, and Send keeps its own "You can send once the wallet has moved to Tor." The notices and the error line sit under the tab bar, above the Wallets screen and the tab content.
+
+Revised: while the node route waits for Tor to start (the node module answers reachable:false with a "waiting for Tor" / "Tor has not started yet" reason), the chip says "Connecting over Tor 40%" in the warning colour and the node line "Starting Tor to reach the node (40%)." Unreachable (error colour) is kept for a dial that actually failed. Before the first health answer the chip says "Connecting…".

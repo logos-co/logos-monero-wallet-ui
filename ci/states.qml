@@ -306,6 +306,15 @@ Item {
             v.openSheet("node")
         },
         function (v) {
+            expect("a failed dial with no Tor reason is Unreachable", v.chipState(), "Unreachable")
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", route: "proxied", error: "waiting for Tor (bootstrapping, 40%)" })
+        },
+        function (v) {
+            expect("Tor still starting: connecting, not unreachable", [v.chipState(), v.plainNodeLine()],
+                   ["Connecting over Tor 40%", "Starting Tor to reach the node (40%)."])
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", tor: { state: "connecting", progress: 40, answered: true } })
+        },
+        function (v) {
             expect("a seeded record: public sources, picked for you", prop("sourcePublic", "checked") + " " + prop("publicPicked", "checked"), "true true")
             expect("...your own node folded", shown("ownNodeOption") + " " + shown("publicChosenPane"), "false false")
             expect("...Use Tor for under it", shown("torUseSettings") + " " + JSON.stringify(checks("torUse_")), "true [true,false,false]")

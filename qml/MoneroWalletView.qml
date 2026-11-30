@@ -206,6 +206,11 @@ Item {
     readonly property bool engineConnected: ready && walletOpen && !engineBusy && status.connected === true
     // The engine reads the daemon's height only once synchronized, as mid catch-up that read
     // waits behind the batch; until then the node module's probe says where the chain is.
+    // The node's route goes over Tor and Tor is still starting: the node module answers
+    // reachable:false with a "waiting" reason, which is not a failure (ADR-0002).
+    readonly property bool nodeWaitsForTor: node.reachable === false && node.route === "proxied"
+                                            && /^(Tor has not started|waiting for Tor|the Tor SOCKS port)/.test(node.error || "")
+    readonly property string torProgress: { var m = /(\d+)%/.exec(node.error || ""); return m ? m[1] + "%" : "" }
     readonly property int chainHeight: status.daemonHeight || (node.reachable === true ? node.height || 0 : 0)
     readonly property int syncPct: status.syncPercent !== undefined ? status.syncPercent
         : (chainHeight > 0 ? Math.floor(Math.min(status.walletHeight || 0, chainHeight) * 100 / chainHeight) : 0)
@@ -694,14 +699,15 @@ Item {
         }
         if (root.nodeSetupNeeded) return "Not set up"
         if (node.mode === "local") return node.reachable === true ? "Your node" : "Your node: " + (((node.local || {}).state) || "not running")
+        if (root.nodeWaitsForTor) return "Connecting over Tor" + (root.torProgress ? " " + root.torProgress : "…")
         if (node.reachable === false) return "Unreachable"
         if (node.reachable === true) return node.route === "proxied" ? "Over Tor" : "Direct"
-        return ""
+        return "Connecting…"
     }
     function chipColor() {
         var s = root.chipState()
         if (s === "Not connected" || s === "Unreachable" || s.indexOf("Your node: ") === 0) return Theme.palette.error
-        if (s === "Not set up" || s === "Waiting for Tor" || s.indexOf("Catching up") === 0 || s.indexOf("Syncing") === 0)
+        if (s === "Not set up" || s === "Waiting for Tor" || s.indexOf("Connecting") === 0 || s.indexOf("Catching up") === 0 || s.indexOf("Syncing") === 0)
             return Theme.palette.warning
         return root.displayedNetwork === "mainnet" ? Theme.palette.success : Theme.palette.accentOrange
     }
@@ -719,6 +725,7 @@ Item {
         if (node.reachable === true)
             return "Connected to " + (root.storedSource === "public-picked" ? "a public node" : "your chosen node") + ", "
                    + (node.route === "proxied" ? "over Tor" : "directly") + " · " + (node.rttMs || 0) + " ms"
+        if (root.nodeWaitsForTor) return "Starting Tor to reach the node" + (root.torProgress ? " (" + root.torProgress + ")" : "") + "."
         return node.reachable === false ? "Can't reach the node" + (node.error ? ": " + node.error : "") : ""
     }
     // Which own address a string is, for Send (ADR-0008): -1 when it isn't this wallet's.
