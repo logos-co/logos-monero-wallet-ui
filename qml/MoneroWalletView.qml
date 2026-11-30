@@ -282,7 +282,15 @@ Item {
     // reachable:false with a "waiting" reason, which is not a failure (ADR-0002).
     readonly property bool nodeWaitsForTor: node.reachable === false && node.route === "proxied"
                                             && /^(Tor has not started|waiting for Tor|the Tor SOCKS port)/.test(node.error || "")
-    readonly property string torProgress: { var m = /(\d+)%/.exec(node.error || ""); return m ? m[1] + "%" : "" }
+    readonly property string torProgress: { var m = /(\d+)%/.exec(node.error || ""); return m && m[1] !== "0" ? m[1] + "%" : "" }
+    // An open wallet drops its connection for a few seconds while it reconnects, e.g. moving from the
+    // direct catch-up to Tor. That is not a failure: the chip says "Not connected" only once the
+    // connection has been gone for connectGraceMs (ADR-0002).
+    readonly property int connectGraceMs: 30000
+    property bool connectGrace: true
+    readonly property bool engineDisconnected: root.walletOpen && !root.engineBusy && !root.engineConnected
+    onEngineDisconnectedChanged: { if (root.engineDisconnected) { root.connectGrace = true; connectGraceTimer.restart() } else connectGraceTimer.stop() }
+    Timer { id: connectGraceTimer; interval: root.connectGraceMs; onTriggered: root.connectGrace = false }
     readonly property int chainHeight: status.daemonHeight || (node.reachable === true ? node.height || 0 : 0)
     readonly property int syncPct: status.syncPercent !== undefined ? status.syncPercent
         : (chainHeight > 0 ? Math.floor(Math.min(status.walletHeight || 0, chainHeight) * 100 / chainHeight) : 0)
@@ -817,7 +825,11 @@ Item {
         if (root.walletOpen) {
             if (root.engineBusy) return "Working…"
             if (status.route === "waiting_for_tor") return "Waiting for Tor"
-            if (!root.engineConnected) return "Not connected"
+            if (!root.engineConnected) {
+                if (status.route === "catch_up" && status.synchronized) return "Moving to Tor…"
+                if (root.connectGrace) return status.route === "tor" ? "Connecting over Tor…" : "Connecting…"
+                return "Not connected"
+            }
             if (!status.synchronized) return (status.route === "catch_up" ? "Catching up " : "Syncing ") + root.syncPct + "%"
             if (status.route === "tor") return "Over Tor"
             return node.mode === "local" ? "Your node" : "Synced"
@@ -829,10 +841,10 @@ Item {
         if (node.reachable === true) return node.route === "proxied" ? "Over Tor" : "Direct"
         return "Connecting…"
     }
-    function chipColor() {
-        var s = root.chipState()
+    function chipColor() { return root.chipColorFor(root.chipState()) }
+    function chipColorFor(s) {
         if (s === "Not connected" || s === "Unreachable" || s.indexOf("Your node: ") === 0) return Theme.palette.error
-        if (s === "Not set up" || s === "Waiting for Tor" || s.indexOf("Connecting") === 0 || s.indexOf("Catching up") === 0 || s.indexOf("Syncing") === 0)
+        if (s === "Not set up" || s === "Waiting for Tor" || s.indexOf("Connecting") === 0 || s.indexOf("Moving") === 0 || s.indexOf("Catching up") === 0 || s.indexOf("Syncing") === 0)
             return Theme.palette.warning
         return root.displayedNetwork === "mainnet" ? Theme.palette.success : Theme.palette.accentOrange
     }

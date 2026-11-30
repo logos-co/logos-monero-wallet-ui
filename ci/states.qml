@@ -354,6 +354,31 @@ Item {
         function (v) {
             expect("Tor still starting: connecting, not unreachable", [v.chipState(), v.plainNodeLine()],
                    ["Connecting over Tor 40%", "Starting Tor to reach the node (40%)."])
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", route: "proxied", error: "waiting for Tor (connecting, 0%)" })
+        },
+        function (v) {
+            expect("...no 0% while Tor has nothing to report", v.chipState(), "Connecting over Tor…")
+            fake.statusJson = JSON.stringify({ state: "syncing", wallet: "w", network: "stagenet", route: "catch_up", connected: false,
+                                               synchronized: true, waitingForTor: true })
+        },
+        function (v) {
+            expect("caught up directly, switching to Tor: moving, not disconnected", v.chipState(), "Moving to Tor…")
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: false, synchronized: true })
+        },
+        function (v) {
+            expect("...reconnecting over Tor: connecting, coloured like a wait, not a failure", [v.chipState(), String(v.chipColor()) === String(v.chipColorFor("Waiting for Tor"))],
+                   ["Connecting over Tor…", true])
+            v.connectGrace = false
+        },
+        function (v) {
+            expect("...still gone after the grace period: Not connected", v.chipState(), "Not connected")
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: true, synchronized: true })
+        },
+        function (v) {
+            expect("...and back: Over Tor", v.chipState(), "Over Tor")
+            fake.statusJson = JSON.stringify({ state: "no_wallet" })
+            v.openSheet("node")   // opening a wallet above closed it
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", tor: { state: "connecting", progress: 40, answered: true } })
             fake.nodeHealthJson = JSON.stringify({ reachable: false, mode: "remote", tor: { state: "connecting", progress: 40, answered: true } })
         },
         function (v) {
