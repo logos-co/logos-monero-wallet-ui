@@ -348,6 +348,13 @@ QString MoneroWalletUiBackend::revealViewKey(QString password) {
     return ok(r, "reveal view key") ? parse(r).value("viewKey").toString() : QString();
 }
 
+// The backend settles a forget before it answers, so the job poller sees it done (or failed)
+// on its first read and refresh() reloads the wallet list without it.
+void MoneroWalletUiBackend::forgetWallet(QString name) {
+    setLastError({});
+    track(modules().monero_wallet_backend.forget_wallet(name), "forget");
+}
+
 void MoneroWalletUiBackend::closeWallet() {
     setLastError({});
     track(modules().monero_wallet_backend.close_wallet(), "close");
