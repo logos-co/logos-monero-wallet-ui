@@ -111,10 +111,11 @@ class MoneroWalletUi
     // Clear a settled send off the screen. Local: the backend keeps its record either way.
     SLOT(void dismissSend())
     // Review a send ANOTHER module prepared (monero.wallet.review_send): adopt its requestId
-    // into this sheet, so the person sees its preview and decides here. False, and nothing
-    // adopted, when a send is already on screen or the backend does not know the request.
-    // The broadcast stays this app's: the caller never confirms.
-    SLOT(bool reviewSend(QString requestId))
+    // into this sheet, so the person sees its preview and decides here. `handedOverBy` is the
+    // module that raised the intent; it must be the one the backend recorded as the send's
+    // requester. Answers "" once adopted, or why nothing was: busy, unknown request, not your
+    // request. The broadcast stays this app's: the caller never confirms.
+    SLOT(QString reviewSend(QString requestId, QString handedOverBy))
     SLOT(bool addressValid(QString address))
     SLOT(QString formatXmr(QString atomic))
 }

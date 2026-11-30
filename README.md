@@ -37,13 +37,14 @@ offline signing.
 
 ## Intents
 
-The app **provides** three Monero capabilities so another app can reach this wallet:
+The app **provides** four Monero capabilities so another app can reach this wallet:
 
 | intent | shape |
 |---|---|
 | `monero.wallet.unlock` | `{ wallet }` — opens the password sheet for that wallet, answers when the open settles |
 | `monero.accounts.manage` | `handoff: true` — brings wallet management up and leaves the user here |
 | `monero.wallet.send` | `{ address, amount }`, `handoff: true` — fills the Send tab with that address and amount and shows it, under a line saying which app filled it. The person presses Review, checks and confirms here; the request itself sends nothing. Answers on arrival (see below) |
+| `monero.wallet.review_send` | `{ requestId }` — puts a send the requester prepared with `monero_wallet_backend.prepare_send` on the review sheet, saying which module prepared it. The person confirms or cancels here; the requester never confirms. Answers when the send settles (see below) |
 
 `monero.wallet.send` in detail:
 
@@ -57,7 +58,26 @@ The app **provides** three Monero capabilities so another app can reach this wal
   it arrived on; after that, or if the wallet that opens is view-only, it is dropped.
 - It is not published to the web (`"web"` is not set), so a `basecamp://` link cannot raise it.
 
-Of those three it **uses** none: managing wallets is a screen here, not a trip to a second app. A self-provided
+`monero.wallet.review_send` in detail:
+
+- **Answers**: `{ requestId, txids }` once broadcast (`txids` is the backend's string, as the sheet shows it);
+  `cancelled` when the person cancels, dismisses, or closes the wallet first; `unknown` when the broadcast may or
+  may not have gone out, so the requester never retries it blindly; otherwise the backend's error, such as
+  `preview expired`.
+- **Refusals**: `bad_request` (no `requestId` string), `no wallet open`, `busy` (a send is on the sheet, or another
+  hand-over is being adopted), `unknown request` (the backend does not know it, or it is no longer preparing or
+  previewed), `not your request` (the backend recorded another module as the one that prepared it: only that
+  module may hand it over).
+- **The requester's side**: call `prepare_send` right before raising this, since a preview expires after 120 s,
+  and call `cancel_send` on any refusal. The backend holds one send in flight, so an abandoned one blocks every
+  send, this wallet's own included, until it expires.
+- While the hand-over is on the sheet, the Send form above it is hidden: its fields hold what the person typed,
+  not what they are approving.
+- The sheet says **"Prepared by <module>"** from the backend's own record of who called `prepare_send`
+  (`send_status.requester`). A backend too old to record it reports none: the hand-over is then accepted and the
+  sheet says only which app sent it here for review.
+
+Of those four it **uses** none: managing wallets is a screen here, not a trip to a second app. A self-provided
 intent would dispatch to itself anyway, and the shell raises a chooser for every other case.
 
 It **uses** `monero.node.configure`: the node sheet's **Open Monero Node…** hands off to the

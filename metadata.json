@@ -56,7 +56,7 @@
           "name": "requestId",
           "type": "string",
           "required": true,
-          "description": "A send the requester prepared with monero_wallet_backend.prepare_send; the person reviews its preview here and decides. Answers {requestId, txids} once broadcast."
+          "description": "A send the requester itself prepared with monero_wallet_backend.prepare_send (the backend records who did), still preparing or previewed; the person reviews its preview here and decides. Answers {requestId, txids} (txids: the backend's string) once broadcast; otherwise cancelled, unknown, or the backend's error. Prepare it right before raising this (a preview expires after 120 s), and cancel_send it on any refusal: the backend holds one send in flight."
         }
       ]
     }

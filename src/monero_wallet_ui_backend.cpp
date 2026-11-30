@@ -435,18 +435,26 @@ void MoneroWalletUiBackend::cancelSend() {
 // Adopt a send another module prepared, for review here (monero.wallet.review_send). Only a
 // send still awaiting a decision is adopted, and never over one already on screen: the sheet
 // shows one send, and replacing it would hide what the person was deciding.
-bool MoneroWalletUiBackend::reviewSend(QString requestId) {
-    if (requestId.isEmpty() || !sendRequestId().isEmpty()) return false;
+// `handedOverBy` is the module that raised the intent. The backend records who called
+// prepare_send, and only that module may hand its send over: request ids are sequential, so
+// otherwise any app could put another's payment in front of the person under its own name.
+// A backend too old to record a requester reports none, and the view says so.
+// Answers "" once adopted, or why not: busy, unknown request, not your request.
+QString MoneroWalletUiBackend::reviewSend(QString requestId, QString handedOverBy) {
+    if (requestId.isEmpty()) return QStringLiteral("unknown request");
+    if (!sendRequestId().isEmpty()) return QStringLiteral("busy");
     const QString r = modules().monero_wallet_backend.send_status(requestId);
     const QJsonObject o = parse(r);
-    if (!o.value("ok").toBool()) return false;
+    if (!o.value("ok").toBool()) return QStringLiteral("unknown request");
     const QString state = o.value("state").toString();
-    if (state != "preparing" && state != "previewed") return false;
+    if (state != "preparing" && state != "previewed") return QStringLiteral("unknown request");
+    const QString requester = o.value("requester").toString();
+    if (!requester.isEmpty() && requester != handedOverBy) return QStringLiteral("not your request");
     setSendError({});
     setSendRequestId(requestId);
     setSendStatusJson(stripOk(r));
     m_sendPoll.start(kSendPollMs);
-    return true;
+    return {};
 }
 
 // Take a settled send off the screen. NOT cancel_send: that is refused on every terminal state

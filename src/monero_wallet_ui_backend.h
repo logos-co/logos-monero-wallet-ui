@@ -51,7 +51,7 @@ public:
     void confirmSend() override;
     void cancelSend() override;
     void dismissSend() override;
-    bool reviewSend(QString requestId) override;
+    QString reviewSend(QString requestId, QString handedOverBy) override;
     bool addressValid(QString address) override;
     QString formatXmr(QString atomic) override;
 
