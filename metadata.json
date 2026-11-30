@@ -30,6 +30,35 @@
     {
       "intent": "monero.accounts.manage",
       "handoff": true
+    },
+    {
+      "intent": "monero.wallet.send",
+      "handoff": true,
+      "params": [
+        {
+          "name": "address",
+          "type": "string",
+          "required": true,
+          "description": "The Monero address to pay"
+        },
+        {
+          "name": "amount",
+          "type": "string",
+          "required": true,
+          "description": "The amount in XMR, a decimal with at most 12 places, such as \"0.0005\""
+        }
+      ]
+    },
+    {
+      "intent": "monero.wallet.review_send",
+      "params": [
+        {
+          "name": "requestId",
+          "type": "string",
+          "required": true,
+          "description": "A send the requester itself prepared with monero_wallet_backend.prepare_send (the backend records who did), still preparing or previewed; the person reviews its preview here and decides. Answers {requestId, txids} (txids: the backend's string) once broadcast; otherwise cancelled, unknown, or the backend's error. Prepare it right before raising this (a preview expires after 120 s), and cancel_send it on any refusal: the backend holds one send in flight."
+        }
+      ]
     }
   ],
   "uses": [

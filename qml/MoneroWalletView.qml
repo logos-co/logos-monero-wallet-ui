@@ -37,6 +37,19 @@ Item {
     readonly property bool canForget: ready && backend !== null && typeof backend.forgetWallet === "function"
     property string forgetTarget: ""
     function openWalletNamed(name) { root.openTarget = name; openNameField.text = name; openWalletSheet.open() }
+    // A send another app asked us to fill in (monero.wallet.send): { address, amount, by, at }. It
+    // goes into the Send tab as if typed, for the person to review and send here; the request
+    // itself sends nothing. Held until a wallet is open when none is yet, but only for
+    // pendingSendTtlMs and only on the network it arrived on: a fill that turns up long after the
+    // request, or on another network, is one the person no longer connects with who asked.
+    property var pendingSend: null
+    readonly property int pendingSendTtlMs: 10 * 60 * 1000
+    // Who filled the Send fields, and with what. The "Filled in by" line shows while the fields
+    // still hold exactly that, so typing over either takes the attribution away with it.
+    property string filledBy: ""
+    property string filledAddress: ""
+    property string filledAmount: ""
+    readonly property bool showFilledBy: filledBy !== "" && sendAddr.text === filledAddress && sendAmt.text === filledAmount
     property string shownSecret: ""
     property string secretKind: ""
     // Receive-tab selection and the inline label editor.
@@ -46,6 +59,19 @@ Item {
     // the list re-sorts under a new confirmation).
     property string openTx: ""
     property bool clearNodePassword: false
+    // A send another app prepared and asked us to review (monero.wallet.review_send).
+    // reviewIntentId: the intent to answer once the send settles; set as soon as the request is
+    //   accepted, before the backend has adopted it, so a second request meanwhile is busy.
+    // reviewSendId: the backend requestId adopted into the sheet. Kept until the sheet is
+    //   dismissed, so the sheet stays attributed (and the form stays hidden) after the answer.
+    // reviewRequester: who raised the intent. The backend records who called prepare_send
+    //   (send.requester) and reviewSend refuses a hand-over from anyone else, so on a current
+    //   backend the two are the same module. An older backend records none, and the sheet then
+    //   says only who handed it over.
+    property string reviewIntentId: ""
+    property string reviewSendId: ""
+    property string reviewRequester: ""
+    property string reviewLastState: ""
 
     // ---- "Use Tor for": the node module's all, identifying or none, saved per network in Node before any wallet ----
     // Most private first; identifying stays the default.
@@ -149,13 +175,59 @@ Item {
         function onViewModuleReadyChanged(moduleName, isReady) {
             if (moduleName === "monero_wallet_ui") root.ready = isReady && root.backend !== null
         }
-        // We PROVIDE both Monero capabilities. Another app (a receive-only till, a companion)
-        // can ask this wallet to unlock or to bring wallet management up. The one we ask for is
+        // We PROVIDE four Monero capabilities. Another app (a receive-only till, a companion)
+        // can ask this wallet to unlock, to bring wallet management up, to fill in a send, or to review
+        // a send it prepared. The one we ask for is
         // monero.node.configure: the local node has its own app.
         function onIntentRequested(requestId, intent, params, requesterName) {
+            if (intent === "monero.wallet.send") {
+                // Strings only: String(null) is "null", which would pass as an address, and a
+                // number has already lost the exact amount the requester meant.
+                var to = params && typeof params.address === "string" ? params.address.trim() : ""
+                var amt = params && typeof params.amount === "string" ? params.amount.trim() : ""
+                // the Send form's own rule for an amount (at most 12 places), and more than zero
+                if (to === "" || /\s/.test(to) || to.length > 256
+                    || !/^[0-9]*\.?[0-9]{1,12}$/.test(amt) || !/[1-9]/.test(amt)) {
+                    logos.respond(requestId, false, ({}), "bad_request"); return
+                }
+                if (root.walletOpen && root.viewOnly) { logos.respond(requestId, false, ({}), "view-only wallet"); return }
+                // Never overwrite a send already on screen. Fields typed but not yet reviewed ARE
+                // replaced: nothing was sent from them, and the person reviews the new ones.
+                if (root.sendOpen) { logos.respond(requestId, false, ({}), "busy"); return }
+                root.pendingSend = { address: to, amount: amt, by: String(requesterName || ""),
+                                     at: Date.now(), network: root.activeNetwork }
+                if (root.walletOpen) root.fillPendingSend()
+                logos.respond(requestId, true, ({}), "")   // arriving IS the request; handoff keeps the user here
+                return
+            }
             if (intent === "monero.accounts.manage") {
                 if (root.walletOpen) root.selectTab(4)  // Settings holds management once open
                 logos.respond(requestId, true, ({}), "")   // arriving IS the request; handoff keeps the user here
+                return
+            }
+            if (intent === "monero.wallet.review_send") {
+                var id = params && typeof params.requestId === "string" ? params.requestId.trim() : ""
+                if (id === "") { logos.respond(requestId, false, ({}), "bad_request"); return }
+                if (!root.walletOpen) { logos.respond(requestId, false, ({}), "no wallet open"); return }
+                if (root.reviewIntentId !== "" || root.sendOpen) { logos.respond(requestId, false, ({}), "busy"); return }
+                // A replica slot answers asynchronously: what it returns here is a pending call,
+                // which is always truthy, so the verdict is read through logos.watch.
+                root.reviewIntentId = requestId
+                var by = String(requesterName || "")
+                logos.watch(backend.reviewSend(id, by), function (refusal) {
+                    if (refusal !== "") {
+                        root.reviewIntentId = ""
+                        logos.respond(requestId, false, ({}), String(refusal || "unknown request"))
+                        return
+                    }
+                    root.reviewSendId = id
+                    root.reviewRequester = by
+                    root.selectTab(1)
+                    root.answerReview()   // it may have settled before this answer arrived
+                }, function () {
+                    root.reviewIntentId = ""
+                    logos.respond(requestId, false, ({}), "the wallet backend did not answer")
+                })
                 return
             }
             if (intent !== "monero.wallet.unlock") return
@@ -287,6 +359,7 @@ Item {
     onActiveNetworkChanged: {
         root.resetNodeForm()
         torUseAnswered = false; torUseNote = ""; nodeSetupNote = ""
+        root.pendingSend = null   // an address for one network is no use on another
     }
     // The header's network picker: only while no wallet is open, opening or closing.
     readonly property bool canPickNetwork: ready && !torUseLocked
@@ -346,6 +419,41 @@ Item {
                 root.settleSheetJob(false, root.backend.lastError)
         }
     }
+    // When a send another app asked us to review settles, answer it: the txids once broadcast;
+    // "cancelled" when the person cancels or dismisses it; "unknown" when the broadcast may or
+    // may not have gone out, so the requester never retries it blindly.
+    // A send handed over for review is on the sheet. The form above it is hidden meanwhile: its
+    // fields hold whatever the person typed, not what they are being asked to approve.
+    readonly property bool reviewingHandover: sendOpen && reviewSendId !== "" && backend.sendRequestId === reviewSendId
+    // The backend no longer knows the send (it restarted, or the record went): the poll stops on
+    // that error and the state would otherwise sit at its last value for good.
+    readonly property bool sendGone: ready && sendOpen && backend.sendError === "unknown requestId"
+    onSendChanged: root.answerReview()
+    onSendGoneChanged: root.answerReview()
+    onSendOpenChanged: {
+        root.answerReview()
+        if (!root.sendOpen) { root.reviewSendId = ""; root.reviewRequester = ""; root.reviewLastState = "" }
+    }
+    // Txids are the backend's string, as the sheet shows them.
+    function answerReview() {
+        if (root.reviewIntentId === "" || root.reviewSendId === "") return
+        var st
+        if (!root.sendOpen || backend.sendRequestId !== root.reviewSendId) st = "cancelled"   // cancelled or dismissed
+        else if (root.sendGone) st = root.reviewLastState === "committing" ? "unknown" : "gone"
+        else st = String(root.send.state || "")
+        if (st === "preparing" || st === "previewed" || st === "committing" || st === "") {
+            if (st !== "") root.reviewLastState = st
+            return
+        }
+        var id = root.reviewIntentId
+        root.reviewIntentId = ""
+        if (st === "sent")
+            logos.respond(id, true, ({ requestId: root.reviewSendId, txids: String(root.send.txids || "") }), "")
+        else if (st === "gone")
+            logos.respond(id, false, ({}), "the wallet backend no longer knows this send")
+        else
+            logos.respond(id, false, ({}), st === "failed" ? String(root.send.error || "failed") : st)
+    }
 
     // When an unlock another app asked for settles, answer the requester; the shell returns them.
     onLastJobChanged: {
@@ -367,6 +475,23 @@ Item {
     // page is in the visible scene, and a text-click on a TabButton is not a reliable switch.
     property int page: 0            // 0 Home, 1 Send, 2 Receive, 3 Activity, 4 Settings
     function selectTab(i) { root.page = i; tabs.currentIndex = i }
+    // Put a requested send into the Send tab (monero.wallet.send) and show it. The person
+    // still presses Review, checks the address and amount, and confirms: nothing else sends.
+    // A held fill is dropped, not applied, once it is older than pendingSendTtlMs, when the
+    // network changed under it, or when the wallet that opened cannot spend.
+    function fillPendingSend() {
+        var p = root.pendingSend
+        root.pendingSend = null
+        if (!p || root.viewOnly || root.sendOpen) return
+        if (Date.now() - p.at > root.pendingSendTtlMs || p.network !== root.activeNetwork) return
+        sendAddr.text = p.address
+        sendAmt.text = p.amount
+        root.filledBy = p.by
+        root.filledAddress = p.address
+        root.filledAmount = p.amount
+        root.selectTab(1)   // Send
+    }
+    function clearFilledBy() { root.filledBy = ""; root.filledAddress = ""; root.filledAmount = "" }
     // The wallet forms are sheets, so there is no page index to select any more. One named
     // entry point instead — for a driver, and for the intent handler above.
     function selectNetwork(network) {
@@ -826,7 +951,19 @@ Item {
         passwordSheet.close(); secretsSheet.close(); forgetSheet.close()
         keysSheet.close(); nodeSheet.close()
     }
-    onWalletOpenChanged: { root.hideSecret(); if (root.walletOpen) root.closeSheets() }
+    onWalletOpenChanged: {
+        root.hideSecret()
+        if (root.walletOpen) { root.closeSheets(); if (root.pendingSend) root.fillPendingSend() }
+        else {
+            // A fill belongs to the wallet it was shown in: never carry it, unattributed, into the next.
+            if (root.showFilledBy) { sendAddr.text = ""; sendAmt.text = "" }
+            root.clearFilledBy()
+            // Closing the wallet with a handed-over send still undecided declines it: the sheet lives
+            // in the tab space, which is gone, and the requester should not wait out the preview.
+            if (root.reviewingHandover && (root.send.state === "preparing" || root.send.state === "previewed"))
+                backend.cancelSend()
+        }
+    }
     onPageChanged: if (root.page !== 4) root.hideSecret()
 
     // The title row's right side: view-only, the network chip, Close wallet.
@@ -1194,8 +1331,15 @@ Item {
                     spacing: Theme.spacing.small
                     LogosNotice { objectName: "viewOnlySendNote"; Layout.fillWidth: true; shown: root.viewOnly
                                   title: "View-only wallet"; message: "It can see payments but not spend: it has no spend key." }
+                    // Another app filled these (monero.wallet.send): who asked, above what they asked for,
+                    // gone once the person types over either field.
+                    LogosNotice { objectName: "sendFilledBy"; Layout.fillWidth: true; severity: LogosNotice.Warning
+                                  shown: root.showFilledBy && !root.reviewingHandover
+                                  message: "Filled in by " + (root.filledBy || "another app") + ". Check the address and amount: nothing is sent unless you review and confirm here." }
                     LogosFrame {
                         objectName: "sendRecipientCard"
+                        // Hidden while a send is on the card below, a handed-over one included: the form
+                        // holds what the person typed, not what they are asked to approve.
                         visible: !root.sendOpen
                         Layout.fillWidth: true
                         contentItem: ColumnLayout {
@@ -1227,6 +1371,7 @@ Item {
                             // A Flow, so the four options wrap on a phone instead of widening the block.
                             Flow {
                                 id: prio
+                                objectName: "priorityRow"
                                 property int prioIndex: 0
                                 Layout.topMargin: Theme.spacing.small
                                 Layout.fillWidth: true
@@ -1271,6 +1416,11 @@ Item {
                         Layout.fillWidth: true
                         contentItem: ColumnLayout {
                             spacing: Theme.spacing.small
+                            LogosText { objectName: "reviewRequester"; visible: root.reviewingHandover; textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.warning
+                                        text: (send.requester ? "Prepared by " + send.requester
+                                                              : "Sent here for review by " + (root.reviewRequester || "another app"))
+                                              + ". It was prepared outside this wallet: check the address and amount. Nothing is sent unless you confirm here." }
                             LogosText { objectName: "sendState"; textFormat: Text.PlainText; font.pixelSize: 18; font.weight: Theme.typography.weightBold
                                         text: send.state === "preparing" ? "Preparing your payment…"
                                               : send.state === "previewed" ? "Confirm payment"
@@ -1340,7 +1490,8 @@ Item {
                     Connections {
                         target: root
                         function onSendChanged() {
-                            if (root.send.state === "sent" || root.send.state === "unknown") { sendAddr.text = ""; sendAmt.text = "" }
+                            // A handed-over send never came from the form, so the form keeps its text.
+                            if (!root.reviewingHandover && (root.send.state === "sent" || root.send.state === "unknown")) { sendAddr.text = ""; sendAmt.text = "" }
                         }
                     }
                 }
