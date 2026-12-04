@@ -123,4 +123,26 @@ class MoneroWalletUi
     SLOT(QString reviewSend(QString requestId, QString handedOverBy))
     SLOT(bool addressValid(QString address))
     SLOT(QString formatXmr(QString atomic))
+
+    // ---- intents delivered through intents_module ----
+    // deliver() answers this app's four intents for modules that ask through intents_module;
+    // apps that still ask on Basecamp's QML intent path reach the view, which answers itself.
+    // monero.wallet.unlock waiting for the person: the wallet's name, "" when none waits.
+    // Answered once an open settles, or cancelled by dismissUnlock().
+    PROP(QString unlockWallet="" READONLY)
+    // That request's id, which the view hands back to dismissUnlock().
+    PROP(QString unlockRequest="" READONLY)
+    // monero.wallet.send, taken: { address, amount, by, at, network }, "" when none waits. The view
+    // fills the Send tab from it and takes it with takeSendFill().
+    PROP(QString sendFillJson="" READONLY)
+    // The send on the sheet another module handed over (monero.wallet.review_send):
+    // { requestId, requester }, "" when it is not one. Answered once the send settles.
+    PROP(QString reviewJson="" READONLY)
+    SIGNAL(unlockRequested(QString wallet, QString request))
+    SIGNAL(accountsManageRequested())
+    SIGNAL(reviewRequested())
+    // The open sheet showing `request` closed with no open sent: answered cancelled. A request the
+    // sheet no longer shows is left waiting.
+    SLOT(void dismissUnlock(QString request))
+    SLOT(void takeSendFill())
 }

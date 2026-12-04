@@ -72,6 +72,14 @@ Item {
     property string reviewSendId: ""
     property string reviewRequester: ""
     property string reviewLastState: ""
+    // The same four intents through intents_module: the backend answers them and holds what waits
+    // for the person here. An unlock to show, a send to fill in, a handed-over send on the sheet.
+    readonly property string backendUnlock: ready ? (backend.unlockWallet || "") : ""
+    readonly property string backendFill: ready ? (backend.sendFillJson || "") : ""
+    readonly property var backendReview: ready ? j(backend.reviewJson, "{}") : ({})
+    readonly property bool unlockPending: unlockRequestId !== "" || backendUnlock !== ""
+    // The intents_module request the open sheet shows, handed back when it closes without an open.
+    property string backendUnlockRequest: ""
 
     // ---- "Use Tor for": the node module's all, identifying or none, saved per network in Node before any wallet ----
     // Most private first; identifying stays the default.
@@ -241,6 +249,25 @@ Item {
         }
     }
     Component.onCompleted: root.ready = root.backend !== null && logos.isViewModuleReady("monero_wallet_ui")
+    Connections {
+        target: root.ready ? root.backend : null
+        function onUnlockRequested(wallet, request) { root.backendUnlockRequest = request; root.openWalletNamed(wallet) }
+        function onAccountsManageRequested() { if (root.walletOpen) root.selectTab(4) }
+        function onReviewRequested() { root.selectTab(1) }
+    }
+    // Also when the view comes up after the request arrived.
+    onBackendUnlockChanged: {
+        root.backendUnlockRequest = root.backendUnlock !== "" ? backend.unlockRequest : ""
+        if (root.backendUnlock !== "" && !root.walletOpen) root.openWalletNamed(root.backendUnlock)
+    }
+    onBackendFillChanged: {
+        var f = root.j(root.backendFill, "null")
+        if (!f) return
+        Qt.callLater(function () { backend.takeSendFill() })
+        root.pendingSend = { address: String(f.address || ""), amount: String(f.amount || ""), by: String(f.by || ""),
+                             at: Number(f.at || 0), network: String(f.network || "") }
+        if (root.walletOpen) root.fillPendingSend()
+    }
 
     function j(t, fb) { try { return JSON.parse(t && t.length ? t : fb) } catch (e) { return JSON.parse(fb) } }
     readonly property var status: ready ? j(backend.statusJson, "{}") : ({})
@@ -432,7 +459,8 @@ Item {
     // may not have gone out, so the requester never retries it blindly.
     // A send handed over for review is on the sheet. The form above it is hidden meanwhile: its
     // fields hold whatever the person typed, not what they are being asked to approve.
-    readonly property bool reviewingHandover: sendOpen && reviewSendId !== "" && backend.sendRequestId === reviewSendId
+    readonly property bool reviewingHandover: sendOpen && ((reviewSendId !== "" && backend.sendRequestId === reviewSendId)
+                                                           || (!!backendReview.requestId && backend.sendRequestId === backendReview.requestId))
     // The backend no longer knows the send (it restarted, or the record went): the poll stops on
     // that error and the state would otherwise sit at its last value for good.
     readonly property bool sendGone: ready && sendOpen && backend.sendError === "unknown requestId"
@@ -1431,7 +1459,7 @@ Item {
                             LogosText { objectName: "reviewRequester"; visible: root.reviewingHandover; textFormat: Text.PlainText
                                         wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.warning
                                         text: (send.requester ? "Prepared by " + send.requester
-                                                              : "Sent here for review by " + (root.reviewRequester || "another app"))
+                                                              : "Sent here for review by " + (root.reviewRequester || root.backendReview.requester || "another app"))
                                               + ". It was prepared outside this wallet: check the address and amount. Nothing is sent unless you confirm here." }
                             LogosText { objectName: "sendState"; textFormat: Text.PlainText; font.pixelSize: 18; font.weight: Theme.typography.weightBold
                                         text: send.state === "preparing" ? "Preparing your payment…"
@@ -1968,10 +1996,14 @@ Item {
         anchors.centerIn: parent
         width: Math.min(parent.width - 40, 480)
         onOpened: { root.sheetError = ""; openPw.forceActiveFocus() }
-        onClosed: { openPw.text = ""; root.openTarget = ""; root.sheetError = ""; if (root.sheetJob === "open") root.sheetJob = "" }
+        onClosed: {
+            openPw.text = ""; root.openTarget = ""; root.sheetError = ""; if (root.sheetJob === "open") root.sheetJob = ""
+            // Through intents_module the backend waits on the person: closed without an open is a no.
+            if (root.backendUnlockRequest !== "") backend.dismissUnlock(root.backendUnlockRequest)
+        }
         contentItem: ColumnLayout {
             spacing: 8
-            LogosText { visible: root.unlockRequestId !== ""; wrapMode: Text.Wrap; Layout.fillWidth: true
+            LogosText { objectName: "unlockAskedLine"; visible: root.unlockPending; wrapMode: Text.Wrap; Layout.fillWidth: true
                         text: "Another app asked to unlock this wallet." }
             LogosText { objectName: "openWalletName"; visible: root.openTarget !== ""; textFormat: Text.PlainText
                         font.pixelSize: 16; font.weight: Theme.typography.weightBold; Layout.fillWidth: true; elide: Text.ElideRight

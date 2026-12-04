@@ -8,6 +8,7 @@
 
 #include "rep_monero_wallet_ui_source.h"
 #include "logos_module_context.h"
+#include "unlock_book.h"
 
 // The Monero wallet backend. Every backend-module call is made here over the generated typed
 // client; the QML half renders and collects the password.
@@ -56,6 +57,15 @@ public:
     bool addressValid(QString address) override;
     QString formatXmr(QString atomic) override;
 
+    // Intents delivered through intents_module.
+    void dismissUnlock(QString request) override;
+    void takeSendFill() override;
+    /// intents_module's delivery, through the generated glue, which takes it from intents_module
+    /// only. The hand-offs are answered on arrival; monero.wallet.unlock once an open settles;
+    /// monero.wallet.review_send once the send settles.
+    QString deliver(const QString &dispatch, const QString &intent, const QString &paramsJson,
+                    const QString &requester);
+
 protected:
     void onContextReady() override;
 
@@ -76,6 +86,12 @@ private:
     void pollJob();
     void pollSend();
     QString qrModulesJson(const QString &text) const;
+    void takeUnlock(const QString &dispatch, const QString &wallet, const QString &requester);
+    void answerUnlocks(const UnlockBook::Answers &answers);
+    void takeSend(const QString &dispatch, const QJsonObject &params, const QString &requester);
+    void takeReview(const QString &dispatch, const QJsonObject &params, const QString &requester);
+    void answerReview();
+    void respondIntent(const QString &dispatch, bool ok, const QString &dataJson, const QString &error);
 
     QTimer m_readPoll;
     QTimer m_jobPoll;
@@ -85,6 +101,16 @@ private:
     QElapsedTimer m_historyReadAge;
     bool m_historyHasPending = false;
     QString m_pendingKind;
+    // The wallet an open in flight is for.
+    QString m_pendingName;
     QString m_lastQrFor;
     QString m_receiveAmount;
+    // The monero.wallet.unlock deliveries: the one on screen (unlockWallet, unlockRequest), and those
+    // waiting on an open. m_unlockExpiry drops the one on screen at intents_module's deadline.
+    UnlockBook m_unlocks;
+    QTimer m_unlockExpiry;
+    // The monero.wallet.review_send delivery waiting for an answer, and the last live state of the
+    // send under review.
+    QString m_reviewDispatch;
+    QString m_reviewLastState;
 };

@@ -16,6 +16,9 @@
     { "name": "monero_wallet_core_module", "version": "~0.2.1" },
     { "name": "monero_node_module", "version": "~0.2.0" }
   ],
+  "interface_dependencies": [
+    { "name": "intents", "file": "contracts/intents.lidl", "input": "logos-intents-module" }
+  ],
   "provides": [
     {
       "intent": "monero.wallet.unlock",

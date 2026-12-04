@@ -84,15 +84,37 @@ It **uses** `monero.node.configure`: the node sheet's **Open Monero Node…** ha
 app that runs the local node (`monerod_ui`). It also **uses** `tor.manage`: **Manage Tor…**, beside
 the Tor that comes with Logos, hands off to the Tor app.
 
+### Two paths
+
+Basecamp routes intents two ways, and each sees only its own providers:
+
+- An app that asks from its QML view (`logos.request`) reaches this app's **view**, which answers
+  as above.
+- A module that asks through `intents_module` reaches this app's **backend**,
+  `monero_wallet_ui_backend`, whose `deliver()` gives the same answers and shows the person what
+  arrived through the view: the open sheet, the Send tab filled in, the send on the review sheet.
+  Three things differ: `intents_module` passes on only `cancelled`, `bad_request` and `failed`, so
+  every other refusal or outcome above (`busy`, `no wallet open`, `unknown`, …) reaches the
+  requester as `failed`, its reason in the log; closing the open sheet without opening answers an
+  unlock `cancelled` (on the QML path it waits for the next open); and a second unlock ends the
+  first on screen. An unlock for the wallet whose open is already running is answered by that
+  open, and one whose open is running is not ended by a second; one still on screen when
+  `intents_module` gives up on it (10 minutes) leaves the screen unanswered.
+
+The two it uses stay on the QML path: the released `monerod_ui` and `tor_ui` answer them only
+from their views.
+
 ## Backend
 
 The backend runs as the core module `monero_wallet_ui_backend` (`"backend": "module"`), not in
-ui-host, and only this app's view may call it. `monero_wallet_backend` takes
+ui-host, and only this app's view and `intents_module` may call it. `monero_wallet_backend` takes
 that backend as its custodian and approver (open, create, restore, Use Tor for, broadcast,
 close…); a release that still names `monero_wallet_ui` refuses those calls as `not authorized`.
 
 `nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a restricted core module
-(`backend-module.mjs`).
+(`backend-module.mjs`), `intents_module` delivers the four intents to it (`intents.mjs`, with the
+fixture app in `tests/fixtures/intent-probe`). `nix flake check` checks that the backend takes deliveries
+(`intent-provider`), and the unlock requests' bookkeeping without Qt (`unlock-book`).
 
 ## Networks
 

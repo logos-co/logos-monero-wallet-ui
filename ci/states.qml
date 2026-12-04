@@ -2,7 +2,8 @@ import QtQuick
 
 // Drives the view through its node and Tor states against a fake backend: the first-run choice, the
 // node sheet's own node or public sources, what Save stores for each, and an open wallet's route.
-// Also the intents other apps raise at it (monero.wallet.send, monero.wallet.review_send).
+// Also the intents other apps raise at it (monero.wallet.send, monero.wallet.review_send), on
+// Basecamp's QML path and as the backend hands them over from intents_module.
 // Prints STATES-OK, or STATES-FAIL with the cases that disagree.
 Item {
     id: scene
@@ -112,6 +113,21 @@ Item {
         }
         function addressValid(a) { return true }
         function formatXmr(a) { return a }
+        // What the backend holds of the intents intents_module delivered to it.
+        property string unlockWallet: ""
+        property string unlockRequest: ""
+        property string sendFillJson: ""
+        property string reviewJson: ""
+        signal unlockRequested(string wallet, string request)
+        signal accountsManageRequested()
+        signal reviewRequested()
+        // Answers the request named, as the backend does; one it no longer holds stays as it is.
+        function dismissUnlock(request) {
+            note("dismissUnlock", [request])
+            if (request === unlockRequest) { unlockWallet = ""; unlockRequest = "" }
+        }
+        function takeSendFill() { note("takeSendFill", []); sendFillJson = "" }
+        function count(name) { return calls.filter(function (c) { return c[0] === name }).length }
     }
 
     property var bad: []
@@ -946,8 +962,57 @@ Item {
             click("sendDismissButton")
             fake.recordedRequester = "muster"
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        // ---- the same intents through intents_module: the backend answers, the view shows ----
+        function (v) {
+            fake.unlockWallet = "asked-for"; fake.unlockRequest = "d1"
+            fake.unlockRequested("asked-for", "d1")
+        },
+        function (v) {
+            expect("an unlock the backend holds opens the open sheet on that wallet", [prop("openWalletSheet", "opened"),
+                   prop("openWalletName", "text"), shown("unlockAskedLine"), v.unlockPending], [true, "asked-for", true, true])
+            find(v, "openWalletSheet", 0).close()
+        },
+        function (v) {
+            expect("closing it without an open tells the backend which request it showed, which answers cancelled",
+                   [fake.count("dismissUnlock"), fake.last("dismissUnlock")], [1, ["dismissUnlock", "d1"]])
+            expect("...and nothing waits any more", v.unlockPending, false)
+            fake.sendFillJson = JSON.stringify({ address: scene.payTo, amount: "0.5", by: "muster_backend", at: Date.now(), network: "stagenet" })
+        },
+        function (v) {
+            expect("a fill the backend took is held until a wallet opens, and taken off the backend",
+                   [!!v.pendingSend && v.pendingSend.address === scene.payTo, v.pendingSend && v.pendingSend.by, fake.count("takeSendFill"),
+                    fake.sendFillJson], [true, "muster_backend", 1, ""])
+            walletOpen()
+        },
+        function (v) {
+            expect("...then fills the Send tab, saying who asked", [v.page, prop("sendAddressField", "text"), prop("sendAmountField", "text"),
+                   shown("sendFilledBy"), prop("sendFilledBy", "message").indexOf("Filled in by muster_backend.") === 0],
+                   [1, scene.payTo, "0.5", true, true])
+            setText("sendAddressField", ""); setText("sendAmountField", "")
+            v.selectTab(0)
+            fake.accountsManageRequested()
+        },
+        function (v) {
+            expect("monero.accounts.manage from the backend shows Settings", v.page, 4)
+            fake.sendRequestId = "s20"
+            fake.sendStatusJson = JSON.stringify({ state: "previewed", preview: { destination: "5BBB", amountXmr: "0.25", feeXmr: "0.0001", totalXmr: "0.2501" } })
+            fake.reviewJson = JSON.stringify({ requestId: "s20", requester: "muster_backend" })
+            fake.reviewRequested()
+        },
+        function (v) {
+            expect("a send the backend took for review is on the sheet, attributed, the form hidden",
+                   [v.page, v.reviewingHandover, shown("sendRecipientCard"),
+                    prop("reviewRequester", "text").indexOf("Sent here for review by muster_backend.") === 0], [1, true, false, true])
+            scene.cancels = fake.count("cancelSend")
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) {
+            expect("closing the wallet declines a handed-over send still undecided", fake.count("cancelSend"), scene.cancels + 1)
+            fake.reviewJson = ""
         }
     ]
+    property int cancels: 0
     property int step: 0
     Timer {
         id: driver
