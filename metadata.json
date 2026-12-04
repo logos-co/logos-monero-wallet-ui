@@ -8,12 +8,16 @@
   "description": "The Monero wallet: balances, a reviewed send, receive addresses with a QR, activity, and the wallet management (create, restore, open, close, change password, show seed) every Monero wallet keeps in the same app. The password crosses as a SLOT argument only, never as a property.",
   "author": "Logos Core Team",
   "main": "monero_wallet_ui_plugin",
+  "backend": "module",
   "icon": "src/icons/monero_wallet.png",
   "view": "qml/MoneroWalletView.qml",
   "dependencies": [
     { "name": "monero_wallet_backend", "version": "~0.2.1" },
     { "name": "monero_wallet_core_module", "version": "~0.2.1" },
     { "name": "monero_node_module", "version": "~0.2.0" }
+  ],
+  "interface_dependencies": [
+    { "name": "intents", "file": "contracts/intents.lidl", "input": "logos-intents-module" }
   ],
   "provides": [
     {
