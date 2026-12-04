@@ -113,7 +113,8 @@ close…); a release that still names `monero_wallet_ui` refuses those calls as 
 
 `nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a restricted core module
 (`backend-module.mjs`), `intents_module` delivers the four intents to it (`intents.mjs`, with the
-fixture app in `tests/fixtures/intent-probe`). `nix flake check` checks that the backend takes deliveries
+fixture app in `tests/fixtures/intent-probe`), and at a phone's width the Wallets screen and its
+sheets fit (`narrow-width.mjs`). `nix flake check` checks that the backend takes deliveries
 (`intent-provider`), and the unlock requests' bookkeeping without Qt (`unlock-book`).
 
 ## Networks
@@ -186,7 +187,8 @@ there is no "Use it" or "Connect to".
   Review is off; the backend refuses `prepare_send` with `waiting_for_tor` either way.
 
 `ci/states.qml` drives these states against a fake backend (CI Gate C), with the Qt that
-`flake.lock` pins through logos-nix. `doctests/assert_local_node.py` drives In Logos against a
+`flake.lock` pins through logos-nix, and then every open-wallet screen, sheet and the address menu at
+a phone's width. `doctests/assert_local_node.py` drives In Logos against a
 running `monerod_module`, and without it (`--absent`).
 
 ## QR

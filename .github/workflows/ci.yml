@@ -192,7 +192,7 @@ jobs:
               echo "::error::unexpected ReferenceError above"; exit 1
             fi'
 
-      - name: Gate C — the "Use Tor for" states and intents against a fake backend
+      - name: Gate C — the "Use Tor for" states, intents and a phone's width against a fake backend
         working-directory: logos-monero-wallet-ui
         run: |
           # shellcheck disable=SC2016  # the $(...) below is for the INNER bash -c, by design
