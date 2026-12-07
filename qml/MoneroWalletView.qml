@@ -812,6 +812,13 @@ Item {
     function isSelfSend(r) { return !!r && r.direction === "out" && r.amount === "0" }
 
     // ---- display helpers (ADR-0004, ADR-0007) ----
+    // A send's error as monero_wallet_backend gives it, except "unknown requestId": it started over
+    // and no longer knows the send. Unconfirmed, nothing went out; confirmed, the outcome is unknown.
+    function sendErrorText(e, confirmed) {
+        if (e !== "unknown requestId") return e || ""
+        return confirmed ? "The wallet backend restarted while sending it."
+                         : "The wallet backend restarted, and this payment wasn't sent. Review it again."
+    }
     // An XMR amount as people read it: the engine's 12 decimals without trailing zeros, at least one.
     function trimXmr(s) {
         var t = String(s === undefined || s === null ? "" : s).trim()
@@ -1140,8 +1147,8 @@ Item {
                 spacing: Theme.spacing.tiny
                 LogosText { text: "A transaction's outcome is unknown"; wrapMode: Text.Wrap; Layout.fillWidth: true
                             color: Theme.palette.warning }
-                LogosText { textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.textSecondary
-                            text: send.error || "" }
+                LogosText { objectName: "sendUnknownReason"; textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth: true
+                            color: Theme.palette.textSecondary; text: root.sendErrorText(send.error, true) }
                 LogosText { wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.textSecondary
                             text: "Check Activity once the wallet re-syncs, before sending again." }
                 LogosButton { objectName: "dismissUnknownButton"; text: "Dismiss"; onClicked: backend.dismissSend() }
@@ -1409,7 +1416,7 @@ Item {
                                         text: "Low is cheapest and can take longer when the chain is busy. You see the fee before you confirm." }
                         }
                     }
-                    LogosText { objectName: "sendError"; visible: root.ready && backend.sendError !== ""; text: root.ready ? backend.sendError : ""; textFormat: Text.PlainText; color: Theme.palette.error; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    LogosText { objectName: "sendError"; visible: root.ready && backend.sendError !== ""; text: root.ready ? root.sendErrorText(backend.sendError, false) : ""; textFormat: Text.PlainText; color: Theme.palette.error; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     LogosText { objectName: "sendWaitNote"; visible: status.waitingForTor === true && !root.sendOpen; wrapMode: Text.Wrap; Layout.fillWidth: true
                                 color: Theme.palette.textSecondary; text: "You can send once the wallet has moved to Tor." }
                     LogosButton {

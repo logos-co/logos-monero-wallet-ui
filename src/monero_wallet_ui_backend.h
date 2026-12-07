@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QObject>
@@ -7,7 +9,7 @@
 #include <QTimer>
 
 #include "rep_monero_wallet_ui_source.h"
-#include "logos_ui_plugin_context.h"
+#include "logos_module_context.h"
 
 // The Monero wallet backend. Every backend-module call is made here over the generated typed
 // client; the QML half renders and collects the password.
@@ -17,7 +19,7 @@
 // password) to settlement, and m_sendPoll follows a send. Secrets are SLOT arguments and SLOT
 // return values — never published as properties, never logged.
 class MoneroWalletUiBackend : public MoneroWalletUiSimpleSource,
-                              public LogosUiPluginContext
+                              public LogosModuleContext
 {
 public:
     void refresh() override;
@@ -72,10 +74,30 @@ private:
     void loadReceive();
     void readHistory(bool quiet);
     void syncHistoryToHeight();
+    void readTick(bool all);
+    bool startJob(const QString &kind, const std::function<QString()> &call);
     void track(const QString &reply, const QString &kind);
     void pollJob();
     void pollSend();
+    void sendForgotten(const QString &error);
     QString qrModulesJson(const QString &text) const;
+
+    // A call to monero_wallet_backend spins the event loop until it answers, so a tick, an event or
+    // the view can start the same read inside it, and the older reply returns last. Only the newest
+    // read of a kind applies; readsChanged() drops every read out, once a switch or a save changed
+    // what it reads.
+    enum Read { StatusRead, HealthRead, NetworksRead, WalletsRead, NodeConfigRead, TorUseRead, LocalNodeRead,
+                BalancesRead, ReceiveRead, HistoryRead, Reads };
+    quint64 beginRead(Read r) { return ++m_reads[r]; }
+    bool newest(Read r, quint64 n) const { return m_reads[r] == n; }
+    void readsChanged() { for (quint64 &r : m_reads) ++r; }
+    quint64 m_reads[Reads] = {};
+    // One of each poll's reads out at a time.
+    bool m_ticking = false;
+    bool m_jobReading = false;
+    bool m_sendReading = false;
+    // Each settle's number in lastJobJson: job ids start over with monero_wallet_backend.
+    qint64 m_settles = 0;
 
     QTimer m_readPoll;
     QTimer m_jobPoll;
@@ -85,6 +107,11 @@ private:
     QElapsedTimer m_historyReadAge;
     bool m_historyHasPending = false;
     QString m_pendingKind;
+    // The lifecycle call out now, "" when none.
+    QString m_startingJob;
+    // A prepare_send is out; the send confirmed, so a second press doesn't confirm it again.
+    bool m_preparing = false;
+    QString m_confirmed;
     QString m_lastQrFor;
     QString m_receiveAmount;
 };

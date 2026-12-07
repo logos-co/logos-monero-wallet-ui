@@ -921,6 +921,21 @@ Item {
             expect("...before it: an error, not a hang", answer("rv9"), [false, "the wallet backend no longer knows this send"])
             fake.dismissSend()
         },
+        // ---- a send monero_wallet_backend forgot (it started over), in words ----
+        function (v) {
+            fake.sendError = "unknown requestId"
+        },
+        function (v) {
+            expect("a forgotten send still to be decided: saying nothing went out", prop("sendError", "text"),
+                   "The wallet backend restarted, and this payment wasn't sent. Review it again.")
+            fake.sendError = ""
+            fake.sendRequestId = "s31"
+            fake.sendStatusJson = JSON.stringify({ state: "unknown", error: "unknown requestId" })
+        },
+        function (v) {
+            expect("a confirmed one: outcome unknown, in words", prop("sendUnknownReason", "text"), "The wallet backend restarted while sending it.")
+            fake.dismissSend()
+        },
         function (v) {
             raise("rv10", "monero.wallet.review_send", { requestId: "s7" })
             sendState("failed", { error: "preview expired" })

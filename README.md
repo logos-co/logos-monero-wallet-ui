@@ -84,6 +84,27 @@ It **uses** `monero.node.configure`: the node sheet's **Open Monero Node…** ha
 app that runs the local node (`monerod_ui`). It also **uses** `tor.manage`: **Manage Tor…**, beside
 the Tor that comes with Logos, hands off to the Tor app.
 
+## Backend
+
+The backend runs as the core module `monero_wallet_ui_backend` (`"backend": "module"`), not in
+ui-host, and only this app's view may call it. `monero_wallet_backend` takes
+that backend as its custodian and approver (open, create, restore, Use Tor for, broadcast,
+close…); a release that still names `monero_wallet_ui` refuses those calls as `not authorized`.
+
+`nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a restricted core module
+(`backend-module.mjs`).
+
+The view reads the backend's state late, so a second press can reach a slot before its button
+hides: a second Review, Send or wallet action while the first is out starts nothing. A job
+`monero_wallet_backend` no longer knows ends as failed, and a send's status read with no reply
+is read again. A send it no longer knows (it started over) ends too: one the person confirmed
+with its outcome unknown, one still to be decided with the form back. `nix flake check` drives these slots against a fake `monero_wallet_backend`
+(`backend`, `tests/backend`).
+
+`monero_node_module`'s flake publishes no `config`, so the runners (`nix run`, `.#ui-tests`,
+`.#ui-dev`, `.#ui-dev-portable`) hand Basecamp its `tor_module`, the portable build to the
+portable one (`nix flake check`: `runners`).
+
 ## Networks
 
 The network chip in the title row shows the network and its state ("stagenet · Over Tor",

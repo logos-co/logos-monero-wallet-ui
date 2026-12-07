@@ -56,7 +56,8 @@ class MoneroWalletUi
     PROP(QString historyJson="" READONLY)
     // The lifecycle job in flight, "" when none. Answered by lastJobJson when it settles.
     PROP(QString pendingJobId="" READONLY)
-    // { kind, state, error } of the last settled job — also what answers a monero.wallet.unlock.
+    // { jobId, kind, state, error } of the last settled job — also what answers a monero.wallet.unlock.
+    // Its id makes each settle a change, even two that end alike.
     PROP(QString lastJobJson="" READONLY)
     // The send in flight, "" when none, and its status: { state, preview, txids, error }.
     PROP(QString sendRequestId="" READONLY)
