@@ -25,11 +25,6 @@ Item {
     readonly property var backend: logos.module("monero_wallet_ui")
     property bool ready: false
 
-    // A wallet another app asked us to open, answered once the open job settles. The NAME is
-    // kept too: the user can reach the wallet list and open a different wallet in one click, and
-    // answering ok for that one would tell the requester it has wallet A when it has wallet B.
-    property string unlockRequestId: ""
-    property string unlockWallet: ""
     // The wallet a card or another app named; "" when the Open dialog asks for a name too.
     property string openTarget: ""
     // Forget a wallet (ADR-0015): offered only once the backend has forgetWallet (logos-monero-wallet-backend
@@ -59,19 +54,15 @@ Item {
     // the list re-sorts under a new confirmation).
     property string openTx: ""
     property bool clearNodePassword: false
-    // A send another app prepared and asked us to review (monero.wallet.review_send).
-    // reviewIntentId: the intent to answer once the send settles; set as soon as the request is
-    //   accepted, before the backend has adopted it, so a second request meanwhile is busy.
-    // reviewSendId: the backend requestId adopted into the sheet. Kept until the sheet is
-    //   dismissed, so the sheet stays attributed (and the form stays hidden) after the answer.
-    // reviewRequester: who raised the intent. The backend records who called prepare_send
-    //   (send.requester) and reviewSend refuses a hand-over from anyone else, so on a current
-    //   backend the two are the same module. An older backend records none, and the sheet then
-    //   says only who handed it over.
-    property string reviewIntentId: ""
-    property string reviewSendId: ""
-    property string reviewRequester: ""
-    property string reviewLastState: ""
+    // The four intents this app provides come through intents_module: the backend answers them and
+    // holds what waits for the person here. An unlock to show, a send to fill in, a handed-over
+    // send on the sheet. The view answers none itself.
+    readonly property string backendUnlock: ready ? (backend.unlockWallet || "") : ""
+    readonly property string backendFill: ready ? (backend.sendFillJson || "") : ""
+    readonly property var backendReview: ready ? j(backend.reviewJson, "{}") : ({})
+    readonly property bool unlockPending: backendUnlock !== ""
+    // The intents_module request the open sheet shows, handed back when it closes without an open.
+    property string backendUnlockRequest: ""
 
     // ---- "Use Tor for": the node module's all, identifying or none, saved per network in Node before any wallet ----
     // Most private first; identifying stays the default.
@@ -175,72 +166,36 @@ Item {
         function onViewModuleReadyChanged(moduleName, isReady) {
             if (moduleName === "monero_wallet_ui") root.ready = isReady && root.backend !== null
         }
-        // We PROVIDE four Monero capabilities. Another app (a receive-only till, a companion)
-        // can ask this wallet to unlock, to bring wallet management up, to fill in a send, or to review
-        // a send it prepared. The one we ask for is
-        // monero.node.configure: the local node has its own app.
-        function onIntentRequested(requestId, intent, params, requesterName) {
-            if (intent === "monero.wallet.send") {
-                // Strings only: String(null) is "null", which would pass as an address, and a
-                // number has already lost the exact amount the requester meant.
-                var to = params && typeof params.address === "string" ? params.address.trim() : ""
-                var amt = params && typeof params.amount === "string" ? params.amount.trim() : ""
-                // the Send form's own rule for an amount (at most 12 places), and more than zero
-                if (to === "" || /\s/.test(to) || to.length > 256
-                    || !/^[0-9]*\.?[0-9]{1,12}$/.test(amt) || !/[1-9]/.test(amt)) {
-                    logos.respond(requestId, false, ({}), "bad_request"); return
-                }
-                if (root.walletOpen && root.viewOnly) { logos.respond(requestId, false, ({}), "view-only wallet"); return }
-                // Never overwrite a send already on screen. Fields typed but not yet reviewed ARE
-                // replaced: nothing was sent from them, and the person reviews the new ones.
-                if (root.sendOpen) { logos.respond(requestId, false, ({}), "busy"); return }
-                root.pendingSend = { address: to, amount: amt, by: String(requesterName || ""),
-                                     at: Date.now(), network: root.activeNetwork }
-                if (root.walletOpen) root.fillPendingSend()
-                logos.respond(requestId, true, ({}), "")   // arriving IS the request; handoff keeps the user here
-                return
-            }
-            if (intent === "monero.accounts.manage") {
-                if (root.walletOpen) root.selectTab(4)  // Settings holds management once open
-                logos.respond(requestId, true, ({}), "")   // arriving IS the request; handoff keeps the user here
-                return
-            }
-            if (intent === "monero.wallet.review_send") {
-                var id = params && typeof params.requestId === "string" ? params.requestId.trim() : ""
-                if (id === "") { logos.respond(requestId, false, ({}), "bad_request"); return }
-                if (!root.walletOpen) { logos.respond(requestId, false, ({}), "no wallet open"); return }
-                if (root.reviewIntentId !== "" || root.sendOpen) { logos.respond(requestId, false, ({}), "busy"); return }
-                // A replica slot answers asynchronously: what it returns here is a pending call,
-                // which is always truthy, so the verdict is read through logos.watch.
-                root.reviewIntentId = requestId
-                var by = String(requesterName || "")
-                logos.watch(backend.reviewSend(id, by), function (refusal) {
-                    if (refusal !== "") {
-                        root.reviewIntentId = ""
-                        logos.respond(requestId, false, ({}), String(refusal || "unknown request"))
-                        return
-                    }
-                    root.reviewSendId = id
-                    root.reviewRequester = by
-                    root.selectTab(1)
-                    root.answerReview()   // it may have settled before this answer arrived
-                }, function () {
-                    root.reviewIntentId = ""
-                    logos.respond(requestId, false, ({}), "the wallet backend did not answer")
-                })
-                return
-            }
-            if (intent !== "monero.wallet.unlock") return
-            var w = params && params.wallet ? String(params.wallet) : ""
-            if (w === "") { logos.respond(requestId, false, ({}), "bad_request"); return }
-            if (root.walletOpen && root.status.wallet === w) { logos.respond(requestId, true, ({}), ""); return }
-            if (root.walletOpen) { logos.respond(requestId, false, ({}), "another wallet is already open"); return }
-            root.unlockRequestId = requestId
-            root.unlockWallet = w
-            root.openWalletNamed(w)
-        }
     }
     Component.onCompleted: root.ready = root.backend !== null && logos.isViewModuleReady("monero_wallet_ui")
+    Connections {
+        target: root.ready ? root.backend : null
+        function onUnlockRequested(wallet, request) { root.backendUnlockRequest = request; root.openWalletNamed(wallet) }
+        // intents_module gave up on the unlock the sheet shows (10 minutes): it leaves the screen,
+        // unless the person already sent an open, which answers it.
+        function onUnlockExpired(request) {
+            if (request !== "" && request === root.backendUnlockRequest && openWalletSheet.visible && root.sheetJob === "")
+                openWalletSheet.close()
+        }
+        function onAccountsManageRequested() { if (root.walletOpen) root.selectTab(4) }
+        function onReviewRequested() { root.selectTab(1) }
+    }
+    // Basecamp closing the app's tab destroys the open sheet without closing it: the unlock it showed
+    // is answered as on Cancel.
+    Component.onDestruction: if (root.ready && root.backendUnlockRequest !== "") backend.dismissUnlock(root.backendUnlockRequest)
+    // Also when the view comes up after the request arrived.
+    onBackendUnlockChanged: {
+        root.backendUnlockRequest = root.backendUnlock !== "" ? backend.unlockRequest : ""
+        if (root.backendUnlock !== "" && !root.walletOpen) root.openWalletNamed(root.backendUnlock)
+    }
+    onBackendFillChanged: {
+        var f = root.j(root.backendFill, "null")
+        if (!f) return
+        Qt.callLater(function () { backend.takeSendFill() })
+        root.pendingSend = { address: String(f.address || ""), amount: String(f.amount || ""), by: String(f.by || ""),
+                             at: Number(f.at || 0), network: String(f.network || "") }
+        if (root.walletOpen) root.fillPendingSend()
+    }
 
     function j(t, fb) { try { return JSON.parse(t && t.length ? t : fb) } catch (e) { return JSON.parse(fb) } }
     readonly property var status: ready ? j(backend.statusJson, "{}") : ({})
@@ -301,7 +256,7 @@ Item {
     // or when it is already stored, so a user whose node module went away can switch back.
     readonly property string ndMode: ndSource === "own" && ndOwnKind === "logos" ? "local" : "remote"
     readonly property bool localOffered: localNode.available === true || nodeCfg.mode === "local"
-    property string nodeIntentNote: ""
+    readonly property string nodeIntentNote: askNote(nodeAsk, nodeAskCleared, "The Monero node app is not installed.", "Monero node")
     // The node form edits ONE network's config, and the network picker sits on the same screen.
     // `nodeFormNetwork` records which network the fields currently hold, so a switch cannot save
     // one network's daemon over another's: the form repopulates when the new config arrives, and
@@ -363,7 +318,7 @@ Item {
     }
     // The built-in Tor as the node module last saw it, on a route through it.
     readonly property var torView: node.tor || null
-    property string torNote: ""
+    readonly property string torNote: askNote(torAsk, torAskCleared, "The Tor app is not installed.", "Tor")
     onActiveNetworkChanged: {
         root.resetNodeForm()
         torUseAnswered = false; torUseNote = ""; nodeSetupNote = ""
@@ -427,55 +382,14 @@ Item {
                 root.settleSheetJob(false, root.backend.lastError)
         }
     }
-    // When a send another app asked us to review settles, answer it: the txids once broadcast;
-    // "cancelled" when the person cancels or dismisses it; "unknown" when the broadcast may or
-    // may not have gone out, so the requester never retries it blindly.
-    // A send handed over for review is on the sheet. The form above it is hidden meanwhile: its
-    // fields hold whatever the person typed, not what they are being asked to approve.
-    readonly property bool reviewingHandover: sendOpen && reviewSendId !== "" && backend.sendRequestId === reviewSendId
-    // The backend no longer knows the send (it restarted, or the record went): the poll stops on
-    // that error and the state would otherwise sit at its last value for good.
-    readonly property bool sendGone: ready && sendOpen && backend.sendError === "unknown requestId"
-    onSendChanged: root.answerReview()
-    onSendGoneChanged: root.answerReview()
-    onSendOpenChanged: {
-        root.answerReview()
-        if (!root.sendOpen) { root.reviewSendId = ""; root.reviewRequester = ""; root.reviewLastState = "" }
-    }
-    // Txids are the backend's string, as the sheet shows them.
-    function answerReview() {
-        if (root.reviewIntentId === "" || root.reviewSendId === "") return
-        var st
-        if (!root.sendOpen || backend.sendRequestId !== root.reviewSendId) st = "cancelled"   // cancelled or dismissed
-        else if (root.sendGone) st = root.reviewLastState === "committing" ? "unknown" : "gone"
-        else st = String(root.send.state || "")
-        if (st === "preparing" || st === "previewed" || st === "committing" || st === "") {
-            if (st !== "") root.reviewLastState = st
-            return
-        }
-        var id = root.reviewIntentId
-        root.reviewIntentId = ""
-        if (st === "sent")
-            logos.respond(id, true, ({ requestId: root.reviewSendId, txids: String(root.send.txids || "") }), "")
-        else if (st === "gone")
-            logos.respond(id, false, ({}), "the wallet backend no longer knows this send")
-        else
-            logos.respond(id, false, ({}), st === "failed" ? String(root.send.error || "failed") : st)
-    }
+    // A send handed over for review (monero.wallet.review_send, which the backend answers once it
+    // settles) is on the sheet. The form above it is hidden meanwhile: its fields hold whatever the
+    // person typed, not what they are being asked to approve.
+    readonly property bool reviewingHandover: sendOpen && !!backendReview.requestId && backend.sendRequestId === backendReview.requestId
 
-    // When an unlock another app asked for settles, answer the requester; the shell returns them.
     onLastJobChanged: {
         if (root.sheetJob !== "" && lastJob.kind === root.sheetJob && (lastJob.state === "done" || lastJob.state === "failed"))
             root.settleSheetJob(lastJob.state === "done", lastJob.error)
-        if (root.unlockRequestId === "" || !lastJob.kind) return
-        if (lastJob.kind !== "open") return
-        var opened = lastJob.state === "done"
-        // Identity, not just success: a different wallet may have been opened from the list.
-        var mine = opened && root.status.wallet === root.unlockWallet
-        var err = !opened ? (lastJob.error || "open failed") : (mine ? "" : "a different wallet was opened")
-        logos.respond(root.unlockRequestId, mine, ({}), err)
-        root.unlockRequestId = ""
-        root.unlockWallet = ""
     }
 
     // Two page spaces: the Wallets screen while nothing is open, the wallet's tabs once it is.
@@ -538,8 +452,8 @@ Item {
         root.ndProxyText = ownTor ? c.proxy : ""
         root.ndWhichTor = ownTor ? "own" : "tor"
         ndTrusted.checked = !!c.trusted
-        root.nodeIntentNote = ""
-        root.torNote = ""
+        root.nodeAskCleared = root.nodeAsk.n || 0
+        root.torAskCleared = root.torAsk.n || 0
         ndPass.text = ""
         root.clearNodePassword = false
         root.nodeSavePending = false
@@ -567,24 +481,23 @@ Item {
             ? ("Reachable · height " + node.height + " · " + (node.route === "proxied" ? "over Tor" : "direct") + " · " + (node.rttMs || 0) + "ms")
             : ("Node: " + (node.error || "unknown"))
     }
-    function manageLocalNode() {
-        root.nodeIntentNote = ""
-        logos.request("monero.node.configure", ({ network: root.activeNetwork }), function (res) {
-            if (res.ok) { backend.refreshLocalNode(); return }
-            if (res.error === "cancelled") return
-            root.nodeIntentNote = res.error === "unavailable"
-                ? "The Monero node app is not installed."
-                : "That request did not go through (" + res.error + ")."
-        })
-    }
+    // The backend asks the Monero Node app, and reads the local node again once it answers.
+    function manageLocalNode() { if (root.ready) backend.askNodeConfigure(root.activeNetwork) }
     // The built-in Tor has its own app.
-    function manageTor() {
-        root.torNote = ""
-        logos.request("tor.manage", ({}), function (res) {
-            if (res.ok || res.error === "cancelled") return
-            root.torNote = res.error === "unavailable" ? "The Tor app is not installed."
-                                                        : "That request did not go through (" + res.error + ")."
-        })
+    function manageTor() { if (root.ready) backend.askTorManage() }
+    // The backend's newest ask to each app: { n, state: asking|waiting|refused|unknown|ok|error|cancelled, error? }.
+    readonly property var nodeAsk: ready ? j(backend.nodeAskJson, "{}") : ({})
+    readonly property var torAsk: ready ? j(backend.torAskJson, "{}") : ({})
+    // The node form's reset takes a note away: the asks up to these came before it.
+    property int nodeAskCleared: 0
+    property int torAskCleared: 0
+    // How an ask ended, when it did not go through; nothing when the person cancelled it. Unknown:
+    // the request got no answer, and may still be waiting to open the other app.
+    function askNote(a, cleared, missing, app) {
+        if (!(a.n > cleared)) return ""
+        if (a.state === "unknown") return "The request got no answer: the " + app + " app may still open. If it doesn't, try again."
+        if (a.state !== "refused" && a.state !== "error") return ""
+        return a.error === "unavailable" ? missing : "That request did not go through (" + a.error + ")."
     }
     function torChipText() {
         var t = root.torView
@@ -1438,7 +1351,7 @@ Item {
                             LogosText { objectName: "reviewRequester"; visible: root.reviewingHandover; textFormat: Text.PlainText
                                         wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.palette.warning
                                         text: (send.requester ? "Prepared by " + send.requester
-                                                              : "Sent here for review by " + (root.reviewRequester || "another app"))
+                                                              : "Sent here for review by " + (root.backendReview.requester || "another app"))
                                               + ". It was prepared outside this wallet: check the address and amount. Nothing is sent unless you confirm here." }
                             LogosText { objectName: "sendState"; textFormat: Text.PlainText; font.pixelSize: 18; font.weight: Theme.typography.weightBold
                                         text: send.state === "preparing" ? "Preparing your payment…"
@@ -1975,10 +1888,14 @@ Item {
         anchors.centerIn: parent
         width: Math.min(parent.width - 40, 480)
         onOpened: { root.sheetError = ""; openPw.forceActiveFocus() }
-        onClosed: { openPw.text = ""; root.openTarget = ""; root.sheetError = ""; if (root.sheetJob === "open") root.sheetJob = "" }
+        onClosed: {
+            openPw.text = ""; root.openTarget = ""; root.sheetError = ""; if (root.sheetJob === "open") root.sheetJob = ""
+            // Through intents_module the backend waits on the person: closed without an open is a no.
+            if (root.backendUnlockRequest !== "") backend.dismissUnlock(root.backendUnlockRequest)
+        }
         contentItem: ColumnLayout {
             spacing: 8
-            LogosText { visible: root.unlockRequestId !== ""; wrapMode: Text.Wrap; Layout.fillWidth: true
+            LogosText { objectName: "unlockAskedLine"; visible: root.unlockPending; wrapMode: Text.Wrap; Layout.fillWidth: true
                         text: "Another app asked to unlock this wallet." }
             LogosText { objectName: "openWalletName"; visible: root.openTarget !== ""; textFormat: Text.PlainText
                         font.pixelSize: 16; font.weight: Theme.typography.weightBold; Layout.fillWidth: true; elide: Text.ElideRight

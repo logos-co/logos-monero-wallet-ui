@@ -1,8 +1,8 @@
 #pragma once
 
-// Stands in for the logos_sdk.h the builder generates: the typed client the backend calls,
-// answered by the test instead of monero_wallet_backend, so tests/backend/backend_test.cpp
-// drives the backend's slots with no Basecamp and no wallet.
+// Stands in for the logos_sdk.h the builder generates: the typed clients the backend calls,
+// answered by the test instead of monero_wallet_backend and intents_module, so
+// tests/backend/backend_test.cpp drives the backend's slots with no Basecamp and no wallet.
 
 #include <cstdint>
 #include <functional>
@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QList>
 #include <QString>
+#include <QTimer>
 #include <QVariant>
 
 struct Timeout {
@@ -18,6 +19,20 @@ struct Timeout {
     explicit Timeout(int ms) : ms(ms) {}
     int ms = 20000;
 };
+
+namespace logos {
+struct CallError {
+    std::string code, message, origin;
+    bool ok() const { return code.empty(); }
+};
+template <typename T>
+struct AsyncResult {
+    T value{};
+    CallError error;
+    bool ok() const { return error.ok(); }
+};
+enum class SubStatus { Armed, Lost, Abandoned };
+}  // namespace logos
 
 // monero_wallet_backend. Every call is recorded; `answers` answers a method, else {"ok":true}.
 // A sync call that gets no reply returns "", as the generated client does.
@@ -71,8 +86,16 @@ public:
     }
     QString prepare_send(const QString &s) { return call("prepare_send", {s}); }
     QString send_status(const QString &id) { return call("send_status", {id}); }
+    void send_statusAsync(const QString &id, std::function<void(QString)> cb, Timeout) {
+        const QString reply = call("send_status", {id});
+        QTimer::singleShot(0, [cb, reply] { cb(reply); });
+    }
     QString confirm_send(const QString &id) { return call("confirm_send", {id}); }
     QString cancel_send(const QString &id) { return call("cancel_send", {id}); }
+    void cancel_sendAsync(const QString &id, std::function<void(QString)> cb, Timeout) {
+        const QString reply = call("cancel_send", {id});
+        QTimer::singleShot(0, [cb, reply] { cb(reply); });
+    }
     bool address_valid(const QString &a) { return call("address_valid", {a}) != QLatin1String("false"); }
     QString format_xmr(const QString &a) { return call("format_xmr", {a}); }
 
@@ -91,6 +114,85 @@ private:
     }
 };
 
+// intents_module, as bound by bind_intents(). Every respond is recorded; `replies` says, in turn,
+// what each gets back: taken, refused (it no longer waits for the delivery), or a call that failed
+// (no reply in time). Once they run out, it is taken. A request is refused as unavailable, or its
+// call fails, as `requestReplies` says. Replies arrive from the event loop.
+class FakeIntents {
+public:
+    enum Reply { Take, Refuse, Fail };
+    struct Respond {
+        QString dispatch;
+        bool ok = false;
+        QString dataJson, error;
+    };
+    QList<Respond> responds;
+    QList<Reply> replies;
+    QList<Reply> requestReplies;
+    QStringList requests;
+    // While set, each respond's reply waits here until the test lets it through: an answer in flight.
+    bool holdReplies = false;
+    QList<std::function<void()>> heldReplies;
+    void releaseReplies() {
+        const auto held = heldReplies;
+        heldReplies.clear();
+        for (const auto &fire : held) fire();
+    }
+    std::function<void(QString)> settled;
+    std::function<void(logos::SubStatus, std::uint64_t)> subscription;
+
+    Reply next() { return replies.isEmpty() ? Take : replies.takeFirst(); }
+};
+
+class IntentsClient {
+public:
+    explicit IntentsClient(FakeIntents *f) : f(f) {}
+    void onSettled(std::function<void(QString)> cb) { f->settled = std::move(cb); }
+    void onSubscriptionStatus(std::function<void(logos::SubStatus, std::uint64_t)> cb) { f->subscription = std::move(cb); }
+    void requestAsyncResult(const QString &intent, const QString &, std::function<void(logos::AsyncResult<QString>)> cb, Timeout) {
+        f->requests << intent;
+        logos::AsyncResult<QString> res;
+        if (!f->requestReplies.isEmpty() && f->requestReplies.takeFirst() == FakeIntents::Fail)
+            res.error = {"timeout", "no reply from intents_module", "intents_module"};
+        else
+            res.value = QStringLiteral("{\"ok\":false,\"error\":\"unavailable\"}");
+        later([cb, res] { cb(res); });
+    }
+    void resultAsyncResult(const QString &, const QString &, std::function<void(logos::AsyncResult<QString>)> cb, Timeout) {
+        later([cb] { cb({QStringLiteral("{\"ok\":false,\"error\":\"unknown_handle\"}"), {}}); });
+    }
+    void cancelAsync(const QString &, const QString &, std::function<void(QString)> cb, Timeout) {
+        later([cb] { cb(QStringLiteral("{\"ok\":true}")); });
+    }
+    void respondAsync(const QString &dispatch, bool ok, const QString &data, const QString &error,
+                      std::function<void(QString)> cb, Timeout) {
+        const FakeIntents::Reply r = take(dispatch, ok, data, error);
+        later([cb, r] { cb(r == FakeIntents::Fail ? QString() : reply(r)); });
+    }
+    void respondAsyncResult(const QString &dispatch, bool ok, const QString &data, const QString &error,
+                            std::function<void(logos::AsyncResult<QString>)> cb, Timeout) {
+        const FakeIntents::Reply r = take(dispatch, ok, data, error);
+        logos::AsyncResult<QString> res;
+        if (r == FakeIntents::Fail) res.error = {"timeout", "no reply from intents_module", "intents_module"};
+        else res.value = reply(r);
+        if (f->holdReplies) f->heldReplies.push_back([cb, res] { cb(res); });
+        else later([cb, res] { cb(res); });
+    }
+
+private:
+    FakeIntents *f;
+    static QString reply(FakeIntents::Reply r) {
+        return r == FakeIntents::Take ? QStringLiteral("{\"ok\":true}") : QStringLiteral("{\"ok\":false}");
+    }
+    FakeIntents::Reply take(const QString &dispatch, bool ok, const QString &data, const QString &error) {
+        f->responds.push_back({dispatch, ok, data, error});
+        return f->next();
+    }
+    static void later(std::function<void()> fn) { QTimer::singleShot(0, std::move(fn)); }
+};
+
 struct LogosModules {
     FakeWalletBackend monero_wallet_backend;
+    FakeIntents intents;
+    IntentsClient bind_intents(const QString &) { return IntentsClient(&intents); }
 };

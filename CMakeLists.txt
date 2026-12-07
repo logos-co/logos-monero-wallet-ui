@@ -16,6 +16,10 @@ logos_module(
     SOURCES
         src/monero_wallet_ui_backend.h
         src/monero_wallet_ui_backend.cpp
+        src/unlock_book.h
+        src/unlock_book.cpp
+        src/ask_book.h
+        src/ask_book.cpp
         src/qrcodegen.hpp
         src/qrcodegen.cpp
     INCLUDE_DIRS

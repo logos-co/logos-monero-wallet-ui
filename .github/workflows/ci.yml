@@ -47,7 +47,7 @@ jobs:
         run: nix build -L .#lgx
 
   checks:
-    name: backend slots and runners (nix flake checks)
+    name: backend slots, bookkeeping and runners (nix flake checks)
     environment: ${{ github.ref == 'refs/heads/main' && 'public-cache' || '' }}
     runs-on: ubuntu-latest
     steps:
@@ -59,8 +59,10 @@ jobs:
           attic-token-ci: ${{ secrets.ATTIC_TOKEN_CI }}
           attic-token-public: ${{ secrets.ATTIC_TOKEN_PUBLIC }}
 
-      - name: The backend's slots against a fake monero_wallet_backend; what each runner hands Basecamp
-        run: nix build -L .#checks.x86_64-linux.backend .#checks.x86_64-linux.runners
+      - name: The backend's slots and deliveries against fakes; the unlocks' and asks' bookkeeping; what each runner hands Basecamp
+        run: |
+          nix build -L .#checks.x86_64-linux.backend .#checks.x86_64-linux.unlock-book \
+            .#checks.x86_64-linux.ask-book .#checks.x86_64-linux.runners
 
   secret-prop:
     name: no secret may be declared as a PROP
@@ -102,6 +104,9 @@ jobs:
             exit 1
           fi
           echo "NO_SECRET_PROP"
+
+      - name: The view makes no intent call; its backend asks and answers through intents_module
+        run: bash ci/no-qml-intents.sh qml
 
   qml:
     name: qmllint + load (design system ${{ matrix.ds }})
@@ -208,7 +213,7 @@ jobs:
               echo "::error::unexpected ReferenceError above"; exit 1
             fi'
 
-      - name: Gate C — the "Use Tor for" states against a fake backend
+      - name: Gate C — the "Use Tor for" states and intents against a fake backend
         working-directory: logos-monero-wallet-ui
         run: |
           # shellcheck disable=SC2016  # the $(...) below is for the INNER bash -c, by design

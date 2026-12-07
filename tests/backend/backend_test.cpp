@@ -1,6 +1,8 @@
-// MoneroWalletUiBackend's slots, driven end to end against a fake monero_wallet_backend
-// (fakes/logos_sdk.h). The view is a replica: what it shows of the backend's state arrives late,
-// so a second press reaches a slot before its button hides, and the slot has to hold.
+// MoneroWalletUiBackend's slots and deliveries, driven end to end against a fake
+// monero_wallet_backend and intents_module (fakes/logos_sdk.h). The view is a replica: what it
+// shows of the backend's state arrives late, so a second press reaches a slot before its button
+// hides, and the slot has to hold. An answer to intents_module reports what already happened, so
+// it has to arrive.
 #include <QtTest>
 
 #include "logos_sdk.h"
@@ -9,6 +11,19 @@
 namespace {
 QJsonObject parse(const QString &s) { return QJsonDocument::fromJson(s.toUtf8()).object(); }
 const QString kOpen = QStringLiteral("{\"ok\":true,\"state\":\"ready\",\"wallet\":\"w\",\"network\":\"stagenet\"}");
+const QString kClosed = QStringLiteral("{\"ok\":true,\"state\":\"no_wallet\"}");
+
+QStringList g_log;
+QtMessageHandler g_prev = nullptr;
+void capture(QtMsgType type, const QMessageLogContext &context, const QString &message) {
+    g_log << message;
+    if (g_prev) g_prev(type, context, message);
+}
+bool logged(const QString &text) {
+    for (const QString &l : g_log)
+        if (l.contains(text)) return true;
+    return false;
+}
 // What a sync call does while it waits for its reply: runs the event loop, where timers, events and
 // the view's calls start other work.
 void spin(int ms) {
@@ -25,6 +40,7 @@ class BackendTest : public QObject {
     MoneroWalletUiBackend *b = nullptr;
 
     FakeWalletBackend &wallet() { return m->monero_wallet_backend; }
+    FakeIntents &intents() { return m->intents; }
     void start() {
         b->_logosCoreSetLogosModulesPtr_(m);
         b->_logosCoreSetContext_({}, {}, {});
@@ -37,13 +53,56 @@ class BackendTest : public QObject {
         QTRY_COMPARE_WITH_TIMEOUT(parse(b->sendStatusJson()).value("state").toString(), QStringLiteral("previewed"), 5000);
     }
 
+    // A handed-over send reaches `state`, and the person takes it off the screen (Done, View in
+    // Activity, Dismiss) while the reads that follow are out, as each spins the event loop. The
+    // review is answered with how the send settled: it read as cancelled, a payment that went out too.
+    void dismissDuringTheReadsAfter(const QString &dispatch, const QString &state, const QString &reply) {
+        start();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\"}");
+        b->deliver(dispatch, "monero.wallet.review_send", "{\"requestId\":\"s7\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        wallet().answer("confirm_send", "{\"ok\":true,\"jobId\":\"b1\"}");
+        b->confirmSend();
+        bool dismissed = false;
+        wallet().answers["balances"] = [this, &dismissed, state](const QVariantList &) {
+            if (!dismissed && parse(b->sendStatusJson()).value("state").toString() == state) { dismissed = true; b->dismissSend(); }
+            return QStringLiteral("{\"ok\":true}");
+        };
+        wallet().answer("send_status", reply);
+        QTRY_VERIFY_WITH_TIMEOUT(dismissed, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QTest::qWait(200);
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(intents().responds.at(0).dispatch, dispatch);
+    }
+
+    // An unload that begins during the first of a read's two calls (a host that unloads from inside a
+    // running event loop) starts no second one. The second still went out.
+    void unloadDuringTheFirstCall(const QString &first, const QString &second) {
+        start();
+        b->_logosCoreSetUnloadFinished_([] {});
+        const int before = wallet().count(second);
+        const auto plain = wallet().answers.value(first);
+        bool unloaded = false;
+        wallet().answers[first] = [this, plain, &unloaded](const QVariantList &a) {
+            if (!unloaded) { unloaded = true; b->_logosCoreAboutToUnload_(); }
+            return plain ? plain(a) : QStringLiteral("{\"ok\":true}");
+        };
+        b->refresh();
+        QVERIFY(unloaded);
+        QCOMPARE(wallet().count(second), before);
+    }
+
 private slots:
     void init() {
         m = new LogosModules;
         b = new MoneroWalletUiBackend;
         wallet().answer("wallet_status", kOpen);
+        g_log.clear();
+        g_prev = qInstallMessageHandler(capture);
     }
     void cleanup() {
+        qInstallMessageHandler(g_prev);
         delete b;
         delete m;
     }
@@ -212,6 +271,25 @@ private slots:
         QCOMPARE(b->sendRequestId(), QString());
     }
 
+    // One that settled stays as it settled when a later read (an event) finds it forgotten: a failure
+    // stays a failure, with its reason. It turned into unknown.
+    void aSettledSendStaysSettledWhenForgotten() {
+        start();
+        previewed();
+        wallet().answer("confirm_send", "{\"ok\":true,\"jobId\":\"b1\"}");
+        b->confirmSend();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s1\",\"state\":\"failed\",\"error\":\"not enough money\"}");
+        QTRY_COMPARE_WITH_TIMEOUT(parse(b->sendStatusJson()).value("state").toString(), QStringLiteral("failed"), 5000);
+        wallet().answer("send_status", "{\"ok\":false,\"error\":\"unknown requestId\"}");
+        const int reads = wallet().count("send_status");
+        wallet().sendStatusChanged(QStringLiteral("s1"), QStringLiteral("failed"));
+        QTRY_VERIFY_WITH_TIMEOUT(wallet().count("send_status") > reads, 5000);
+        QTest::qWait(100);
+        QCOMPARE(parse(b->sendStatusJson()).value("state").toString(), QStringLiteral("failed"));
+        QCOMPARE(parse(b->sendStatusJson()).value("error").toString(), QStringLiteral("not enough money"));
+        QCOMPARE(b->sendRequestId(), QStringLiteral("s1"));
+    }
+
     // Two opens that end alike (a mistyped password twice) each reach the view. With the same text,
     // the second set nothing a replica hears, and its sheet waited for good.
     void twoOpensThatFailAlikeEachSettle() {
@@ -363,6 +441,707 @@ private slots:
         start();
         QCOMPARE(wallet().count("set_node_config"), 1);
         QVERIFY(parse(b->nodeConfigJson()).value("host").toString() != QLatin1String("old"));
+    }
+
+    // ---- answers to intents_module ----
+
+    // An answer whose call failed (no reply in time) is sent again, and arrives.
+    void anAnswerIsSentAgainWhenItsCallFailed() {
+        start();
+        intents().replies = {FakeIntents::Fail};
+        QCOMPARE(b->deliver("d1", "monero.accounts.manage", "{}", "probe_backend"), QStringLiteral("{\"ok\":true}"));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 2, 5000);
+        for (const FakeIntents::Respond &r : intents().responds) {
+            QCOMPARE(r.dispatch, QStringLiteral("d1"));
+            QVERIFY(r.ok);
+        }
+        QVERIFY(logged("the answer to monero.accounts.manage d1 (ok) did not reach intents_module"));
+        QTest::qWait(3000);
+        QCOMPARE(intents().responds.size(), 2);
+    }
+
+    // A refusal is final: intents_module no longer waits for the delivery. It is logged, and not
+    // sent again.
+    void aRefusedAnswerIsNotSentAgain() {
+        start();
+        intents().replies = {FakeIntents::Refuse};
+        b->deliver("d2", "monero.accounts.manage", "{}", "probe_backend");
+        QTRY_VERIFY_WITH_TIMEOUT(logged("intents_module refused the answer to monero.accounts.manage d2 (ok)"), 5000);
+        QTest::qWait(3000);
+        QCOMPARE(intents().responds.size(), 1);
+    }
+
+    // Three tries in all, then it is given up, and the log says so.
+    void anAnswerIsGivenUpAfterThreeTries() {
+        start();
+        intents().replies = {FakeIntents::Fail, FakeIntents::Fail, FakeIntents::Fail, FakeIntents::Fail};
+        b->deliver("d3", "monero.accounts.manage", "{}", "probe_backend");
+        QTRY_VERIFY_WITH_TIMEOUT(logged("gave up on the answer to monero.accounts.manage d3 (ok) after 3 tries"), 10000);
+        QCOMPARE(intents().responds.size(), 3);
+    }
+
+    // An ask whose call got no reply may be held by intents_module, and its app may still open:
+    // unknown, not unavailable, which the view words as the app not being installed.
+    void anAskWithNoReplyIsUnknown() {
+        start();
+        intents().requestReplies = {FakeIntents::Fail};
+        b->askNodeConfigure("stagenet");
+        QTRY_COMPARE_WITH_TIMEOUT(parse(b->nodeAskJson()).value("state").toString(), QStringLiteral("unknown"), 5000);
+        QVERIFY(!parse(b->nodeAskJson()).contains("error"));
+        QCOMPARE(intents().requests, QStringList{"monero.node.configure"});
+        // One intents_module refused is said as it was.
+        b->askNodeConfigure("stagenet");
+        QTRY_COMPARE_WITH_TIMEOUT(parse(b->nodeAskJson()).value("state").toString(), QStringLiteral("refused"), 5000);
+        QCOMPARE(parse(b->nodeAskJson()).value("error").toString(), QStringLiteral("unavailable"));
+    }
+
+    // monero.wallet.review_send end to end: delivered, on the sheet until the person decides, sent
+    // once however often Send is pressed, and answered with its txids though the first answer's
+    // call fails.
+    void aReviewedSendIsAnsweredWithItsTxids() {
+        start();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\"}");
+        QSignalSpy shown(b, SIGNAL(reviewRequested()));
+        b->deliver("d7", "monero.wallet.review_send", "{\"requestId\":\"s7\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        QCOMPARE(shown.count(), 1);
+        QCOMPARE(parse(b->reviewJson()).value("requester").toString(), QStringLiteral("probe_backend"));
+        QTest::qWait(1500);
+        QVERIFY(intents().responds.isEmpty());
+        intents().replies = {FakeIntents::Fail};
+        wallet().answer("confirm_send", "{\"ok\":true,\"jobId\":\"b1\"}");
+        b->confirmSend();
+        b->confirmSend();
+        QCOMPARE(wallet().count("confirm_send"), 1);
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"sent\",\"txids\":\"t7\"}");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 2, 8000);
+        for (const FakeIntents::Respond &r : intents().responds) {
+            QCOMPARE(r.dispatch, QStringLiteral("d7"));
+            QVERIFY(r.ok);
+            QCOMPARE(parse(r.dataJson).value("txids").toString(), QStringLiteral("t7"));
+        }
+        QCOMPARE(b->sendError(), QString());
+    }
+
+    void aSentSendDismissedDuringItsRefreshIsAnsweredSent() {
+        dismissDuringTheReadsAfter("d60", "sent", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"sent\",\"txids\":\"t7\"}");
+        if (QTest::currentTestFailed()) return;
+        QVERIFY(intents().responds.at(0).ok);
+        QCOMPARE(parse(intents().responds.at(0).dataJson).value("txids").toString(), QStringLiteral("t7"));
+    }
+    void anUnknownSendDismissedDuringItsRefreshIsAnsweredFailed() {
+        dismissDuringTheReadsAfter("d61", "unknown", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"unknown\",\"error\":\"the daemon went away\"}");
+        if (QTest::currentTestFailed()) return;
+        QVERIFY(!intents().responds.at(0).ok);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+    }
+    // The same when monero_wallet_backend forgot the confirmed send (sendForgotten): its outcome is unknown.
+    void aForgottenSendDismissedDuringItsRefreshIsAnsweredFailed() {
+        dismissDuringTheReadsAfter("d62", "unknown", "{\"ok\":false,\"error\":\"unknown requestId\"}");
+        if (QTest::currentTestFailed()) return;
+        QVERIFY(!intents().responds.at(0).ok);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+    }
+
+    // A second read of a send that went out, while the reads after it are out (an event, in the event
+    // loop they spin), finds monero_wallet_backend has forgotten it. That changes nothing: the send
+    // stays sent, with its txids, and the review is answered with them. It was shown as unknown, and
+    // answered failed.
+    void aSentSendForgottenDuringItsRefreshStaysSent() {
+        start();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\"}");
+        b->deliver("d67", "monero.wallet.review_send", "{\"requestId\":\"s7\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        wallet().answer("confirm_send", "{\"ok\":true,\"jobId\":\"b1\"}");
+        b->confirmSend();
+        bool forgot = false, forgottenRead = false;
+        wallet().answers["balances"] = [this, &forgot, &forgottenRead](const QVariantList &) {
+            if (!forgot && parse(b->sendStatusJson()).value("state").toString() == QLatin1String("sent")) {
+                forgot = true;
+                wallet().answers["send_status"] = [&forgottenRead](const QVariantList &) {
+                    forgottenRead = true;
+                    return QStringLiteral("{\"ok\":false,\"error\":\"unknown requestId\"}");
+                };
+                wallet().sendStatusChanged(QStringLiteral("s7"), QStringLiteral("sent"));
+                spin(100);
+            }
+            return QStringLiteral("{\"ok\":true}");
+        };
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"sent\",\"txids\":\"t7\"}");
+        QTRY_VERIFY_WITH_TIMEOUT(forgottenRead, 5000);
+        QTest::qWait(200);
+        QCOMPARE(parse(b->sendStatusJson()).value("state").toString(), QStringLiteral("sent"));
+        QCOMPARE(parse(b->sendStatusJson()).value("txids").toString(), QStringLiteral("t7"));
+        QCOMPARE(b->sendError(), QString());
+        QCOMPARE(b->sendRequestId(), QStringLiteral("s7"));
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d67"));
+        QVERIFY(intents().responds.at(0).ok);
+        QCOMPARE(parse(intents().responds.at(0).dataJson).value("txids").toString(), QStringLiteral("t7"));
+    }
+
+    // monero.wallet.unlock end to end: on screen, a second Open starts nothing, and the open
+    // answers it.
+    void anUnlockIsAnsweredByItsOpen() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        b->deliver("d8", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w"), 5000);
+        wallet().answer("open_wallet", "{\"ok\":true,\"jobId\":\"b1\"}");
+        wallet().answer("job_status", "{\"ok\":true,\"jobId\":\"b1\",\"state\":\"running\"}");
+        b->openWallet("w", "pw");
+        b->openWallet("w", "pw");
+        QCOMPARE(wallet().count("open_wallet"), 1);
+        wallet().answer("wallet_status", kOpen);
+        wallet().answer("job_status", "{\"ok\":true,\"jobId\":\"b1\",\"state\":\"done\"}");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d8"));
+        QVERIFY(intents().responds.at(0).ok);
+    }
+
+    // A mistyped password ends nothing: the unlock goes back on screen for the person to try again,
+    // and the next open answers it. It used to answer failed while the sheet said to try again.
+    void aMistypedPasswordKeepsTheUnlock() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        QSignalSpy shown(b, SIGNAL(unlockRequested(QString,QString)));
+        b->deliver("d24", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w"), 5000);
+        QCOMPARE(shown.count(), 1);
+        int n = 0;
+        wallet().answers["open_wallet"] = [&n](const QVariantList &) { return QStringLiteral("{\"ok\":true,\"jobId\":\"b%1\"}").arg(++n); };
+        wallet().answers["job_status"] = [](const QVariantList &a) {
+            return a.value(0).toString() == QLatin1String("b1")
+                ? QStringLiteral("{\"ok\":true,\"jobId\":\"b1\",\"state\":\"failed\",\"error\":\"invalid password\"}")
+                : QStringLiteral("{\"ok\":true,\"jobId\":\"b2\",\"state\":\"done\"}");
+        };
+        b->openWallet("w", "nope");
+        QCOMPARE(b->unlockWallet(), QString());  // on the open while it runs
+        QTRY_VERIFY_WITH_TIMEOUT(!b->busy(), 5000);
+        QCOMPARE(parse(b->lastJobJson()).value("state").toString(), QStringLiteral("failed"));
+        QCOMPARE(b->unlockWallet(), QStringLiteral("w"));
+        QCOMPARE(b->unlockRequest(), QStringLiteral("d24"));
+        QCOMPARE(shown.count(), 2);
+        QCOMPARE(shown.at(1).at(1).toString(), QStringLiteral("d24"));
+        QTest::qWait(500);
+        QVERIFY(intents().responds.isEmpty());
+        wallet().answer("wallet_status", kOpen);
+        b->openWallet("w", "pw");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d24"));
+        QVERIFY(intents().responds.at(0).ok);
+    }
+
+    // A job the person starts while the last one's settle refreshes (its reads spin the event loop)
+    // takes nothing from it: the unlock the open was for is answered. The settle read the new
+    // job's kind after the refresh, skipped the open's answers, and the requester waited.
+    void aJobStartedDuringASettleLeavesItsUnlockAnswered() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        b->deliver("d63", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w"), 5000);
+        wallet().answer("open_wallet", "{\"ok\":true,\"jobId\":\"b1\"}");
+        wallet().answer("create_wallet", "{\"ok\":true,\"jobId\":\"b2\"}");
+        wallet().answers["job_status"] = [](const QVariantList &a) {
+            return a.value(0).toString() == QLatin1String("b1")
+                ? QStringLiteral("{\"ok\":true,\"jobId\":\"b1\",\"state\":\"done\"}")
+                : QStringLiteral("{\"ok\":true,\"jobId\":\"b2\",\"state\":\"running\"}");
+        };
+        bool armed = false, started = false;
+        wallet().answers["list_wallets"] = [this, &armed, &started](const QVariantList &) {
+            if (armed && !started && b->pendingJobId().isEmpty()) { started = true; b->createWallet("w2", "pw", ""); }
+            return QStringLiteral("{\"ok\":true,\"wallets\":[]}");
+        };
+        b->openWallet("w", "pw");
+        armed = true;
+        wallet().answer("wallet_status", kOpen);
+        QTRY_VERIFY_WITH_TIMEOUT(started, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d63"));
+        QVERIFY(intents().responds.at(0).ok);
+        QCOMPARE(parse(b->lastJobJson()).value("kind").toString(), QStringLiteral("open"));
+        QCOMPARE(b->pendingJobId(), QStringLiteral("b2"));
+        QVERIFY(b->busy());
+    }
+
+    // An open the person starts while the last job's settle refreshes keeps its wallet: an unlock for
+    // that wallet waits on it, and it answers that unlock. The settle cleared the new open's wallet
+    // after the refresh, and the unlock went on screen instead.
+    void anOpenStartedDuringASettleKeepsItsWallet() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        wallet().answer("create_wallet", "{\"ok\":true,\"jobId\":\"b1\"}");
+        wallet().answer("open_wallet", "{\"ok\":true,\"jobId\":\"b2\"}");
+        bool opened = false;
+        wallet().answers["job_status"] = [&opened](const QVariantList &a) {
+            if (a.value(0).toString() == QLatin1String("b1")) return QStringLiteral("{\"ok\":true,\"jobId\":\"b1\",\"state\":\"done\"}");
+            return opened ? QStringLiteral("{\"ok\":true,\"jobId\":\"b2\",\"state\":\"done\"}")
+                          : QStringLiteral("{\"ok\":true,\"jobId\":\"b2\",\"state\":\"running\"}");
+        };
+        bool armed = false, started = false;
+        wallet().answers["list_wallets"] = [this, &armed, &started](const QVariantList &) {
+            if (armed && !started && b->pendingJobId().isEmpty()) { started = true; b->openWallet("w3", "pw"); }
+            return QStringLiteral("{\"ok\":true,\"wallets\":[]}");
+        };
+        b->createWallet("w1", "pw", "");
+        armed = true;
+        QTRY_VERIFY_WITH_TIMEOUT(started, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(b->pendingJobId(), QStringLiteral("b2"), 5000);
+        b->deliver("d64", "monero.wallet.unlock", "{\"wallet\":\"w3\"}", "probe_backend");
+        QTest::qWait(300);
+        QCOMPARE(b->unlockWallet(), QString());
+        QVERIFY(intents().responds.isEmpty());
+        wallet().answer("wallet_status", "{\"ok\":true,\"state\":\"ready\",\"wallet\":\"w3\",\"network\":\"stagenet\"}");
+        opened = true;
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d64"));
+        QVERIFY(intents().responds.at(0).ok);
+    }
+
+    // A delivery that arrives while an earlier one is being taken (taking it reads the status, which
+    // spins the event loop) is taken after it: the newer unlock is the one on screen, and the older
+    // is answered cancelled, as when they arrive apart. The older took the screen back.
+    void deliveriesAreTakenInTheOrderTheyArrived() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        bool nested = false;
+        wallet().answers["wallet_status"] = [this, &nested](const QVariantList &) {
+            if (!nested) {
+                nested = true;
+                b->deliver("d66", "monero.wallet.unlock", "{\"wallet\":\"v\"}", "probe_backend");
+                spin(50);
+            }
+            return kClosed;
+        };
+        b->deliver("d65", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_VERIFY_WITH_TIMEOUT(nested, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d65"));
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
+        QCOMPARE(b->unlockRequest(), QStringLiteral("d66"));
+        QCOMPARE(b->unlockWallet(), QStringLiteral("v"));
+    }
+
+    // One queued behind another runs from the event loop once that one has returned, not straight
+    // after it: when the app quits, the event loop stops and the unload runs first, so what is left is
+    // answered cancelled. Run straight after, it was taken, against replies the quit cut short.
+    void aQueuedDeliveryWaitsForTheEventLoop() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        int reads = 0;
+        wallet().answers["wallet_status"] = [this, &reads](const QVariantList &) {
+            if (++reads == 1) {
+                // The app quits now: the unload runs as soon as the event loop is back.
+                QTimer::singleShot(0, b, [this] { b->_logosCoreAboutToUnload_(); });
+                b->deliver("d69", "monero.wallet.unlock", "{\"wallet\":\"v\"}", "probe_backend");
+            }
+            return kClosed;
+        };
+        QSignalSpy shown(b, SIGNAL(unlockRequested(QString,QString)));
+        b->deliver("d68", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 2, 5000);
+        QHash<QString, QString> got;
+        for (const FakeIntents::Respond &r : intents().responds) got[r.dispatch] = r.ok ? QStringLiteral("ok") : r.error;
+        QCOMPARE(got.value("d68"), QStringLiteral("cancelled"));
+        QCOMPARE(got.value("d69"), QStringLiteral("cancelled"));
+        QCOMPARE(reads, 1);
+        QCOMPARE(shown.count(), 1);
+    }
+
+    // A send monero_wallet_backend forgot leaves the Send tab to the next: a fill and a hand-over are
+    // taken, not refused as busy.
+    void aForgottenSendTakesHandOversAgain() {
+        start();
+        previewed();
+        wallet().answer("send_status", "{\"ok\":false,\"error\":\"unknown requestId\"}");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QString(), 5000);
+        b->deliver("d10", "monero.wallet.send", "{\"address\":\"5B\",\"amount\":\"0.2\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QVERIFY(intents().responds.at(0).ok);
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s9\",\"requester\":\"probe_backend\",\"state\":\"previewed\"}");
+        b->deliver("d11", "monero.wallet.review_send", "{\"requestId\":\"s9\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s9"), 5000);
+        QCOMPARE(intents().responds.size(), 1);  // on the sheet, waiting for the person
+    }
+
+    // A hand-over forgotten before the person decided never went out: answered failed, why logged,
+    // and the sheet gives the form back.
+    void aForgottenHandOverIsAnsweredAndLeaves() {
+        start();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\"}");
+        b->deliver("d12", "monero.wallet.review_send", "{\"requestId\":\"s7\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        wallet().answer("send_status", "{\"ok\":false,\"error\":\"unknown requestId\"}");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d12"));
+        QVERIFY(!intents().responds.at(0).ok);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+        QVERIFY(logged("answered failed: the wallet backend no longer knows this send"));
+        QCOMPARE(b->sendRequestId(), QString());
+        QCOMPARE(b->reviewJson(), QString());
+    }
+
+    // ---- unloading: every delivery answered ----
+
+    // The unlock on screen is answered cancelled, as no open was sent for it, and the unload waits
+    // for that answer. It used to wait unanswered in intents_module for its 10 minutes.
+    void unloadingCancelsTheUnlockOnScreen() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        b->deliver("d20", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w"), 5000);
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QVERIFY(!finished);
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d20"));
+        QVERIFY(!intents().responds.at(0).ok);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
+        QCOMPARE(b->unlockWallet(), QString());
+    }
+
+    // One waiting on an open fails, never cancelled: nobody will hear how the open went.
+    void unloadingFailsTheUnlockOnAnOpen() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        b->deliver("d21", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w"), 5000);
+        wallet().answer("open_wallet", "{\"ok\":true,\"jobId\":\"b1\"}");
+        wallet().answer("job_status", "{\"ok\":true,\"jobId\":\"b1\",\"state\":\"running\"}");
+        b->openWallet("w", "pw");
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d21"));
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+        // The open settling afterwards answers nothing again.
+        wallet().answer("job_status", "{\"ok\":true,\"jobId\":\"b1\",\"state\":\"done\"}");
+        QTest::qWait(1500);
+        QCOMPARE(intents().responds.size(), 1);
+    }
+
+    // A hand-over the person hasn't confirmed is cancelled at monero_wallet_backend, so it doesn't
+    // hold its one send for the preview's 120 s, and answered cancelled.
+    void unloadingCancelsAnUndecidedHandOver() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\"}");
+        b->deliver("d22", "monero.wallet.review_send", "{\"requestId\":\"s7\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        wallet().answer("cancel_send", "{\"ok\":true,\"requestId\":\"s7\"}");
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(wallet().count("cancel_send"), 1);
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d22"));
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
+    }
+
+    // One the person confirmed is answered as its status reads as the app closes: failed while it may
+    // still go out, and left to finish; with its txids once it went.
+    void unloadingAConfirmedHandOverFails() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\"}");
+        b->deliver("d23", "monero.wallet.review_send", "{\"requestId\":\"s7\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        wallet().answer("confirm_send", "{\"ok\":true,\"jobId\":\"b1\"}");
+        b->confirmSend();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"committing\"}");
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(wallet().count("cancel_send"), 0);
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+    }
+    void unloadingAConfirmedHandOverThatWentIsOk() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\"}");
+        b->deliver("d27", "monero.wallet.review_send", "{\"requestId\":\"s7\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        wallet().answer("confirm_send", "{\"ok\":true,\"jobId\":\"b1\"}");
+        b->confirmSend();
+        // Sent between two polls: the poll hasn't seen it.
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"sent\",\"txids\":\"t7\"}");
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(intents().responds.size(), 1);
+        QVERIFY(intents().responds.at(0).ok);
+        QCOMPARE(parse(intents().responds.at(0).dataJson).value("txids").toString(), QStringLiteral("t7"));
+    }
+
+    // The person's own send still to be decided is cancelled too: nobody can confirm it any more.
+    void unloadingCancelsTheOwnUndecidedSend() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        previewed();
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(wallet().count("cancel_send"), 1);
+        QVERIFY(intents().responds.isEmpty());
+    }
+
+    // An answer whose call fails doesn't hold the unload: one try each, then done.
+    void unloadingIsBounded() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        b->deliver("d25", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w"), 5000);
+        intents().replies = {FakeIntents::Fail, FakeIntents::Fail, FakeIntents::Fail};
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(intents().responds.size(), 1);
+    }
+
+    // One taken just before, not yet acted on, is answered cancelled, and the unload waits for it.
+    void aDeliveryTakenJustBeforeIsAnsweredFirst() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        QCOMPARE(b->deliver("d28", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend"), QStringLiteral("{\"ok\":true}"));
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QVERIFY(!finished);
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d28"));
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
+        QCOMPARE(b->unlockWallet(), QString());
+    }
+
+    // An open the backend lost answers the unlock waiting on it: failed, as nobody knows whether it
+    // opened.
+    void anUnlockOnALostOpenIsAnswered() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        b->deliver("d9", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w"), 5000);
+        wallet().answer("open_wallet", "{\"ok\":true,\"jobId\":\"b1\"}");
+        wallet().answer("job_status", "{\"ok\":false,\"error\":\"unknown jobId\"}");
+        b->openWallet("w", "pw");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d9"));
+        QVERIFY(!intents().responds.at(0).ok);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+        QVERIFY(!b->busy());
+    }
+
+    // ---- unloading waits for every delivery it took, through its answer ----
+
+    // The answer to a delivery is in flight when the unload begins: the unload waits for its reply.
+    // It returned Synchronous, and the host could tear the backend down before the answer went out.
+    void unloadWaitsForAnAnswerInFlight() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        intents().holdReplies = true;
+        b->deliver("d30", "monero.accounts.manage", "{}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTest::qWait(200);
+        QVERIFY(!finished);
+        intents().releaseReplies();
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(intents().responds.size(), 1);
+        QVERIFY(intents().responds.at(0).ok);
+    }
+
+    // Taken by deliver(), its queued step not yet run: answered cancelled, and the unload waits for
+    // that answer's reply.
+    void unloadRightAfterADeliveryWaitsForItsAnswer() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        intents().holdReplies = true;
+        QCOMPARE(b->deliver("d31", "monero.accounts.manage", "{}", "probe_backend"), QStringLiteral("{\"ok\":true}"));
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
+        QTest::qWait(200);
+        QVERIFY(!finished);
+        intents().releaseReplies();
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+    }
+
+    // A delivery while an unload waits is taken and answered cancelled, and the unload waits for it
+    // too. It was refused ({"ok":false}), which intents_module doesn't end a request on: the requester
+    // waited for intents_module's backstop and heard timeout.
+    void aDeliveryDuringAnUnloadIsAnsweredCancelled() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        intents().holdReplies = true;
+        b->deliver("d32", "monero.accounts.manage", "{}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QCOMPARE(b->deliver("d33", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend"), QStringLiteral("{\"ok\":true}"));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 2, 5000);
+        QCOMPARE(intents().responds.at(1).dispatch, QStringLiteral("d33"));
+        QCOMPARE(intents().responds.at(1).error, QStringLiteral("cancelled"));
+        QCOMPARE(b->unlockWallet(), QString());
+        QCOMPARE(wallet().count("open_wallet"), 0);
+        intents().releaseReplies();
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+    }
+
+    void anUnloadDuringTheStatusReadStartsNoHealthRead() { unloadDuringTheFirstCall("wallet_status", "node_health"); }
+    void anUnloadDuringTheNetworksReadStartsNoWalletsRead() { unloadDuringTheFirstCall("list_networks", "list_wallets"); }
+
+    // Several held at once: an unlock on screen, a hand-over on the sheet, an answer in flight and one
+    // not yet taken. Each is answered, and the unload is done only once every answer's call answered.
+    void severalDeliveriesAtUnloadAreAllAnswered() {
+        wallet().answer("wallet_status", kClosed);
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        b->deliver("d40", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w"), 5000);
+        wallet().answer("wallet_status", kOpen);
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\"}");
+        b->deliver("d41", "monero.wallet.review_send", "{\"requestId\":\"s7\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        intents().holdReplies = true;
+        b->deliver("d42", "monero.accounts.manage", "{}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        b->deliver("d43", "monero.wallet.send", "{\"address\":\"5B\",\"amount\":\"0.2\"}", "probe_backend");
+        wallet().answer("cancel_send", "{\"ok\":true,\"requestId\":\"s7\"}");
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 4, 5000);
+        QHash<QString, QString> got;
+        for (const FakeIntents::Respond &r : intents().responds) got[r.dispatch] = r.ok ? QStringLiteral("ok") : r.error;
+        QCOMPARE(got.value("d40"), QStringLiteral("cancelled"));
+        QCOMPARE(got.value("d41"), QStringLiteral("cancelled"));
+        QCOMPARE(got.value("d42"), QStringLiteral("ok"));
+        QCOMPARE(got.value("d43"), QStringLiteral("cancelled"));
+        // The unload's own answers come back; the one sent before it is still out.
+        const auto first = intents().heldReplies.takeFirst();
+        intents().releaseReplies();
+        QTest::qWait(200);
+        QVERIFY(!finished);
+        first();
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+    }
+
+    // An answer waiting to be sent again when the unload begins goes out once more, within the
+    // unload's time, and is then given up: the unload waited for it, and is bounded.
+    void anAnswersRetryDuringAnUnloadIsItsLast() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        intents().replies = {FakeIntents::Fail, FakeIntents::Fail, FakeIntents::Fail};
+        b->deliver("d44", "monero.accounts.manage", "{}", "probe_backend");
+        QTRY_VERIFY_WITH_TIMEOUT(logged("the answer to monero.accounts.manage d44 (ok) did not reach intents_module"), 5000);
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 6000);
+        QCOMPARE(intents().responds.size(), 2);
+        QVERIFY(logged("gave up on the answer to monero.accounts.manage d44 (ok) after 2 tries"));
+    }
+
+    // ---- nothing new once unloading ----
+
+    // A job's read out when the unload begins: its reply settles nothing and reads nothing more.
+    void aJobReadOutAtUnloadStartsNothing() {
+        start();
+        wallet().answer("open_wallet", "{\"ok\":true,\"jobId\":\"b1\"}");
+        int at = -1;
+        wallet().answers["job_status"] = [this, &at](const QVariantList &) {
+            if (at < 0) { b->_logosCoreAboutToUnload_(); at = wallet().calls.size(); }
+            return QStringLiteral("{\"ok\":true,\"jobId\":\"b1\",\"state\":\"done\"}");
+        };
+        QSignalSpy settled(b, SIGNAL(lastJobJsonChanged(QString)));
+        b->openWallet("w", "pw");
+        QTRY_VERIFY_WITH_TIMEOUT(at >= 0, 5000);
+        QTest::qWait(500);
+        QCOMPARE(wallet().calls.size(), at);
+        QCOMPARE(settled.count(), 0);
+    }
+
+    // Once unloading, neither the polls, nor events, nor the view start a call: the read poll ran on
+    // through the unload, and a press reached monero_wallet_backend.
+    void nothingStartsDuringAnUnload() {
+        start();
+        intents().holdReplies = true;
+        b->deliver("d45", "monero.accounts.manage", "{}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        b->_logosCoreAboutToUnload_();
+        const int at = wallet().calls.size();
+        wallet().walletStateChanged(QStringLiteral("{}"));
+        wallet().syncProgress(QStringLiteral("{}"));
+        wallet().balanceChanged(QStringLiteral("{}"));
+        b->openWallet("w", "pw");
+        b->setActiveNetwork("mainnet");
+        b->prepareSend("{\"address\":\"5A\",\"amountXmr\":\"0.1\"}");
+        b->saveNodeConfig("{}");
+        b->clearAndRefresh();
+        b->askNodeConfigure("stagenet");
+        QTest::qWait(3500);  // past the read poll's 3 s
+        QCOMPARE(wallet().calls.size(), at);
+        QVERIFY(intents().requests.isEmpty());
+        QVERIFY(logged("open not started: the app is closing"));
+    }
+
+    // A send prepared while the unload began is cancelled, so it doesn't hold monero_wallet_backend's
+    // one send for its preview's 120 s, and the unload waits for that cancel.
+    void aSendPreparedAsTheAppClosesIsCancelled() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        LogosShutdown how = LogosShutdown::Synchronous;
+        wallet().answers["prepare_send"] = [this, &how](const QVariantList &) {
+            how = b->_logosCoreAboutToUnload_();
+            return QStringLiteral("{\"ok\":true,\"requestId\":\"s5\"}");
+        };
+        b->prepareSend("{\"address\":\"5A\",\"amountXmr\":\"0.1\"}");
+        QCOMPARE(int(how), int(LogosShutdown::Asynchronous));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(wallet().count("cancel_send"), 1);
+        QCOMPARE(wallet().calls.last().args.value(0).toString(), QStringLiteral("s5"));
+        QCOMPARE(b->sendRequestId(), QString());
+        QCOMPARE(wallet().count("send_status"), 0);
+    }
+
+    // Once the unload is done, the host may tear the backend down before anything queued runs: a
+    // delivery then is refused, nothing is answered, and unloadFinished() isn't called again. It was
+    // taken, held and queued, its answer never to go out.
+    void aDeliveryAfterTheUnloadFinishedIsRefused() {
+        start();
+        int finished = 0;
+        b->_logosCoreSetUnloadFinished_([&finished] { ++finished; });
+        intents().holdReplies = true;
+        b->deliver("d50", "monero.accounts.manage", "{}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        intents().releaseReplies();
+        QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 5000);
+        QCOMPARE(b->deliver("d51", "monero.wallet.unlock", "{\"wallet\":\"w\"}", "probe_backend"), QStringLiteral("{\"ok\":false}"));
+        QTest::qWait(300);
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(finished, 1);
+        QVERIFY(logged("refused monero.wallet.unlock for probe_backend as the app has closed"));
+    }
+
+    // The same after a Synchronous unload, which is done when it returns.
+    void aDeliveryAfterASynchronousUnloadIsRefused() {
+        start();
+        int finished = 0;
+        b->_logosCoreSetUnloadFinished_([&finished] { ++finished; });
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Synchronous));
+        QCOMPARE(b->deliver("d52", "monero.accounts.manage", "{}", "probe_backend"), QStringLiteral("{\"ok\":false}"));
+        QTest::qWait(300);
+        QVERIFY(intents().responds.isEmpty());
+        QVERIFY(finished <= 1);
+        QVERIFY(logged("refused monero.accounts.manage for probe_backend as the app has closed"));
     }
 };
 
