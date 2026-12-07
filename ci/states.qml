@@ -1,10 +1,12 @@
 import QtQuick
+import QtQuick.Controls
 
 // Drives the view through its node and Tor states against a fake backend: the first-run choice, the
 // node sheet's own node or public sources, what Save stores for each, and an open wallet's route.
 // Also the intents other apps raise at it (monero.wallet.unlock, monero.accounts.manage,
 // monero.wallet.send, monero.wallet.review_send), as the backend hands them over from
-// intents_module, and the two it asks for itself.
+// intents_module, and the two it asks for itself. Then a phone's width:
+// every screen and sheet fits, the sheets and the address menu are bottom sheets, and on a desktop not.
 // Prints STATES-OK, or STATES-FAIL with the cases that disagree.
 Item {
     id: scene
@@ -17,8 +19,12 @@ Item {
         signal viewModuleReadyChanged(string moduleName, bool isReady)
         function module(name) { return fake }
         function isViewModuleReady(name) { return true }
-        function watch(reply, ok, err) { ok(reply) }
+        // A reply arrives at once, or, while scene.holdWatch, when releaseWatch() lets it.
+        function watch(reply, ok, err) { if (scene.holdWatch) scene.held.push(function () { ok(reply) }); else ok(reply) }
     }
+    property bool holdWatch: false
+    property var held: []
+    function releaseWatch() { var h = held; held = []; holdWatch = false; h.forEach(function (f) { f() }) }
 
     QtObject {
         id: fake
@@ -82,7 +88,9 @@ Item {
         function restoreFromSeed(n, p, s, h, l) {}
         function restoreFromKeys(n, p, a, v, s, h, l) {}
         function changePassword(o, n) {}
-        function revealSeed(p) { return "" }
+        // What a reveal answers: "" is a refusal.
+        property string secret: ""
+        function revealSeed(p) { return secret }
         function revealViewKey(p) { return "" }
         function closeWallet() {}
         function createSubaddress(l) {}
@@ -240,7 +248,12 @@ Item {
             expect("fresh: identifying checked", checks("torUse_"), [true, false, false])
             expect("...and Recommended", shown("torUse_recommended_identifying"), true)
             expect("the button saves", prop("saveNodeButton", "text"), "Save")
+            scene.holdWatch = true
             click("saveNodeButton")
+        },
+        function (v) {
+            expect("while Save stores the mode, the sheet stays open", [shown("nodeSheet"), prop("nodeSheet", "closePolicy")], [true, Popup.NoAutoClose])
+            scene.releaseWatch()
         },
         function (v) {
             expect("Save stores the checked mode", fake.last("setTorUse"), ["setTorUse", "identifying"])
@@ -264,6 +277,13 @@ Item {
             expect("Save unchanged keeps all-Tor", fake.last("setTorUse"), ["setTorUse", "all"])
             expect("a refusal shows in the sheet", prop("nodeSetupNote", "text"), "Close your open accounts to change this.")
             expect("...which stays open", shown("nodeSheet"), true)
+        },
+        function (v) {
+            // In view where Save was pressed: the body, taller than the sheet, scrolled to the note.
+            var sheet = find(view.item, "nodeSheet", 0), note = find(view.item, "nodeSetupNote", 0)
+            var scroller = sheet.scrollViewItem, at = note.mapToItem(scroller, 0, 0).y
+            expect("...in view above Save, the body scrolled to it", [scroller.contentHeight > scroller.height + 1,
+                   at >= 0 && at + note.height <= scroller.height + 1], [true, true])
             fake.torUseReply = ""
             click("torUse_none")
         },
@@ -674,8 +694,9 @@ Item {
             v.openSheet("node")
         },
         function (v) {
-            var sv = find(view.item, "nodeScroll", 0), form = find(view.item, "walletsNodePage", 0)
-            expect("a short window: the Node sheet scrolls", sv ? sv.effectiveScrollBarWidth > 0 : "<no nodeScroll>", true)
+            var sheet = find(view.item, "nodeSheet", 0), form = find(view.item, "walletsNodePage", 0)
+            var sv = sheet ? sheet.scrollViewItem : null
+            expect("a short window: the Node sheet scrolls", sv ? sv.effectiveScrollBarWidth > 0 : "<no nodeSheet>", true)
             expect("...and its bar leaves the form clear",
                    sv && form ? Math.round(form.mapToItem(sv, form.width, 0).x) <= sv.width - sv.effectiveScrollBarWidth : "<none>", true)
             v.closeSheets()
@@ -753,6 +774,64 @@ Item {
             fake.lastError = "open: something old"
             v.openWalletNamed("test")
         },
+        // ---- a job whose result never arrives ----
+        function (v) {
+            v.sheetJobBudgetMs = 60
+            setText("openPasswordField", "x")
+            click("openButton")
+        },
+        function (v) {
+            expect("a running job holds its sheet", [v.sheetJob, prop("openWalletSheet", "closePolicy")], ["open", Popup.NoAutoClose])
+        },
+        function (v) {},
+        function (v) {},
+        function (v) {
+            expect("...until past its budget: then it can close, and says the outcome isn't known",
+                   [v.sheetJob, prop("openWalletSheet", "closePolicy"), shown("openWalletSheet"), prop("openSheetError", "text")],
+                   ["", Popup.CloseOnEscape | Popup.CloseOnPressOutside, true,
+                    "The wallet backend did not answer, so this may have been done. Check before trying again."])
+            fake.lastJobJson = JSON.stringify({ n: 1, jobId: "j-late", kind: "open", state: "done", error: "" })
+        },
+        function (v) {
+            expect("...and a result after that still settles it", shown("openWalletSheet"), false)
+            v.sheetJobBudgetMs = 120000
+            v.openWalletNamed("test")
+        },
+        function (v) {
+            setText("openPasswordField", "x")
+            click("openButton")
+        },
+        function (v) {
+            fake.lastJobJson = JSON.stringify({ n: 2, jobId: "b1", kind: "open", state: "failed", error: "invalid password" })
+        },
+        function (v) {
+            expect("an open that fails says so on its sheet", prop("openSheetError", "text"), "Wrong password. Try again.")
+            setText("openPasswordField", "y")
+            click("openButton")
+        },
+        function (v) {
+            expect("another open waits", v.sheetJob, "open")
+            v.ready = false
+        },
+        function (v) {
+            expect("the backend's connection changing ends the wait too", [v.sheetJob, prop("openSheetError", "text")],
+                   ["", "The wallet backend did not answer, so this may have been done. Check before trying again."])
+            v.ready = true
+        },
+        function (v) {
+            // The backend's last settle comes back with its connection: the failed open before this one.
+            expect("...and the settle from before this open, back with the connection, doesn't end it",
+                   [shown("openWalletSheet"), prop("openSheetError", "text"), v.lateSheetJob],
+                   [true, "The wallet backend did not answer, so this may have been done. Check before trying again.", "open"])
+            fake.lastJobJson = JSON.stringify({ n: 3, jobId: "b1", kind: "open", state: "done", error: "" })
+        },
+        function (v) {
+            expect("...while this open's own settle does, under a job id used before", shown("openWalletSheet"), false)
+        },
+        function (v) {
+            fake.lastError = "open: something old"
+            v.openWalletNamed("test")
+        },
         function (v) {
             expect("a sheet hides the page's error line", shown("errorLine"), false)
             fake.lastError = ""
@@ -763,16 +842,18 @@ Item {
             expect("Open waits in its sheet", [shown("openWalletSheet"), v.sheetJob, prop("openButton", "text")], [true, "open", "Opening…"])
             expect("...keeping what was typed, locked, so the field doesn't flash empty",
                    [prop("openPasswordField", "text"), prop("openPasswordField", "enabled")], ["nope", false])
-            fake.lastJobJson = JSON.stringify({ kind: "open", state: "failed", error: "invalid password" })
+            expect("...and Escape or a press outside doesn't close it while it opens", prop("openWalletSheet", "closePolicy"), Popup.NoAutoClose)
+            fake.lastJobJson = JSON.stringify({ n: 4, kind: "open", state: "failed", error: "invalid password" })
         },
         function (v) {
             expect("...and shows the failure there, in words", [shown("openWalletSheet"), prop("openSheetError", "text"), v.sheetJob],
                    [true, "Wrong password. Try again.", ""])
             expect("...and the failed password is cleared to retype", [prop("openPasswordField", "text"), prop("openPasswordField", "enabled")], ["", true])
+            expect("...and it closes as before", prop("openWalletSheet", "closePolicy"), Popup.CloseOnEscape | Popup.CloseOnPressOutside)
             click("openButton")
         },
         function (v) {
-            fake.lastJobJson = JSON.stringify({ kind: "open", state: "done", error: "" })
+            fake.lastJobJson = JSON.stringify({ n: 5, kind: "open", state: "done", error: "" })
         },
         function (v) {
             expect("a job that succeeds closes its sheet", [shown("openWalletSheet"), v.sheetError], [false, ""])
@@ -793,7 +874,53 @@ Item {
         },
         function (v) {
             expect("a wrong password says so in the sheet", [prop("secretsError", "text"), v.shownSecret], ["Wrong password. Try again.", ""])
+            // A reply that comes after the sheet closed shows nothing, there or in the next sheet.
+            fake.secret = "abandon ability able"
+            scene.holdWatch = true
+            setText("revealPasswordField", "right")
+            click("revealSeedButton")
+            find(v, "secretsSheet", 0).close()
+            scene.releaseWatch()
+        },
+        function (v) {
+            expect("a reveal answered after its sheet closed shows nothing", [v.shownSecret, shown("secretsSheet")], ["", false])
+            click("secretsOpen")
+        },
+        function (v) {
+            scene.holdWatch = true
+            setText("revealPasswordField", "right")
+            click("revealSeedButton")
+            find(v, "secretsSheet", 0).close()
+            find(v, "secretsSheet", 0).open()
+        },
+        function (v) {
+            scene.releaseWatch()
+            expect("...nor in the sheet opened again before it came", [v.shownSecret, shown("secretsSheet")], ["", true])
+            scene.holdWatch = true
+            setText("revealPasswordField", "right")
+            click("revealSeedButton")
+            walletOpen({ wallet: "another" })
+            scene.releaseWatch()
+        },
+        function (v) {
+            expect("...nor for another wallet", v.shownSecret, "")
+            walletOpen()
+        },
+        function (v) {
+            click("secretsOpen")
+        },
+        function (v) {
+            setText("revealPasswordField", "right")
+            click("revealSeedButton")
+        },
+        function (v) {
+            expect("a reply in time shows", v.shownSecret, "abandon ability able")
+            fake.secret = ""
             v.closeSheets()
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: true, synchronized: true })
+            v.selectTab(4)
+        },
+        function (v) {
             click("changePasswordOpen")
         },
         function (v) {
@@ -988,8 +1115,109 @@ Item {
             expect("a confirmed one: outcome unknown, in words", [shown("sendUnknownBanner"), prop("sendUnknownReason", "text")],
                    [true, "The wallet backend restarted while sending it."])
             fake.dismissSend()
+        },
+        // ---- text a node supplies, in a tooltip: plain ----
+        function (v) {
+            walletOpen({ meta: { label: "<b>bold</b>" } })
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, error: "<img src=x><b>refused</b>" })
+        },
+        function (v) {
+            ["networkChipTip", "walletPillTip", "nodeSheetStatusTip"].forEach(function (n) {
+                var tip = find(v, n, 0)
+                expect(n + " is plain text", tip ? [tip.textFormat, tip.labelItem.textFormat] : "no " + n, [Text.PlainText, Text.PlainText])
+            })
+            expect("...the node's words as they came", prop("networkChipTip", "text").indexOf("<img src=x><b>refused</b>") >= 0, true)
+            fake.nodeHealthJson = "{}"
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         },
+        // ---- a phone's width: what the view gets in a 390 px window beside Basecamp's sidebar ----
+        // The Wallets screen and its sheets are checked in the app too (tests/narrow-width.mjs); the
+        // open wallet's screens need a wallet, which only this fake backend has.
+        function (v) {
+            tor({ torUse: "identifying", torUseChosen: true, existing: false })
+            fake.walletsJson = JSON.stringify([{ name: "a-wallet-with-a-long-name-for-the-shop-till", network: "stagenet",
+                                                 label: "The till on the corner of the street, and its float" }, { name: "watch", viewOnly: true }])
+            fake.lastError = "wallets: the wallet backend did not answer"
+            scene.width = 290
+        },
+        function (v) {},
+        function (v) { scene.narrowCheck("the Wallets screen"); fake.lastError = ""; v.openSheet("add") },
+        function (v) { scene.sheetCheck("addWalletSheet", true); v.openSheet("create") },
+        function (v) { scene.sheetCheck("createWalletSheet", true); v.openSheet("seed") },
+        function (v) { scene.sheetCheck("restoreSeedSheet", true); v.openSheet("keys") },
+        function (v) { scene.sheetCheck("restoreKeysSheet", true); fake.unlockRequest = "nw"; fake.unlockWallet = "a-wallet-with-a-long-name-for-the-shop-till"; v.openWalletNamed("a-wallet-with-a-long-name-for-the-shop-till") },
+        function (v) {
+            v.sheetJob = "open"
+            expect("on a phone a sheet whose job runs can't be dragged away", [prop("openWalletSheet", "sheet"), prop("openWalletSheet", "dragToClose")], [true, false])
+            v.sheetJob = ""
+            expect("...and can before", prop("openWalletSheet", "dragToClose"), true)
+        },
+        function (v) { scene.sheetCheck("openWalletSheet", true); fake.unlockWallet = ""; fake.unlockRequest = ""; v.forgetTarget = "watch"; find(v, "forgetSheet", 0).open() },
+        function (v) { scene.sheetCheck("forgetSheet", true); v.openSheet("node") },
+        function (v) { v.chooseNodeSource("own", "address"); setText("ownAddressField", "http://my-own-monero-node.example.org:18081") },
+        function (v) { scene.sheetCheck("nodeSheet", true); v.chooseNodeSource("public", "chosen"); v.openSheet("node") },
+        function (v) { scene.sheetCheck("nodeSheet", true) },
+        function (v) {
+            walletOpen({ walletHeight: 3312345, daemonHeight: 3312345, synchronized: true, meta: { label: "The till on the corner" } })
+            fake.balancesJson = JSON.stringify({ balance: "2000000000000", unlocked: "1000000000000", balanceXmr: "2.000000000000", unlockedXmr: "1.000000000000" })
+            fake.receiveJson = JSON.stringify({ address: scene.payTo, subaddresses: [{ index: 0, address: scene.payTo, label: "Primary account" },
+                { index: 1, address: "8" + "B".repeat(94), label: "muster:share for the summer trip" }, { index: 2, address: "8" + "C".repeat(94), label: "Alice, for the rent" }] })
+            fake.qrModulesJson = JSON.stringify({ size: 29, bits: "1".repeat(841) })
+            fake.historyJson = JSON.stringify({ rows: [
+                { direction: "in", amount: "1000000000000", amountXmr: "1.000000000000", feeXmr: "0", timestamp: 1764720000, confirmations: 5,
+                  height: 3312340, txid: "9f".repeat(32), subaddrIndex: 2 },
+                { direction: "out", amount: "0", amountXmr: "0.000000000000", feeXmr: "0.000029", timestamp: 1764520000, confirmations: 0,
+                  pending: true, txid: "ab".repeat(32), destinations: [{ address: scene.payTo }] } ] })
+            fake.sendRequestId = ""; fake.sendStatusJson = "{}"
+        },
+        function (v) {
+            scene.narrowCheck("Balance")
+            expect("the heights the chip's tooltip gives are in Settings too", prop("settingsNodeDetail", "text").indexOf("Block 3312345 of 3312345") === 0, true)
+            expect("...and the open wallet's description", prop("settingsWalletName", "text"), "w · The till on the corner")
+            v.selectTab(1); setText("sendAddressField", scene.payTo); setText("sendAmountField", "0.123456789012")
+        },
+        function (v) {
+            scene.narrowCheck("Send")
+            fake.sendRequestId = "s30"
+            fake.sendStatusJson = JSON.stringify({ state: "sent", txids: "1a".repeat(32),
+                                                   preview: { destination: scene.payTo, amountXmr: "0.25", feeXmr: "0.000031", totalXmr: "0.250031" } })
+        },
+        function (v) { scene.narrowCheck("Send, sent"); fake.dismissSend(); v.selectTab(2) },
+        function (v) { scene.narrowCheck("Receive"); setText("receiveAmountField", "0.5") },
+        function (v) {
+            scene.narrowCheck("Receive, an amount asked for")
+            setText("receiveAmountField", "")
+            scene.overlayItem.width = 360
+            find(v, "addressMenu", 0).popupUnder(find(v, "addressPicker", 0))
+        },
+        function (v) {
+            var m = find(v, "addressMenu", 0)
+            expect("in a phone-wide window the address menu is a sheet", [m.visible, m.sheet], [true, true])
+            m.close()
+            scene.overlayItem.width = scene.overlayItem.parent ? scene.overlayItem.parent.width : 1280
+            v.openSheet("addresses")
+        },
+        function (v) { v.labelIndex = 2; v.labelDraft = "Alice, for the rent" },
+        function (v) { scene.sheetCheck("manageAddressesSheet", true); v.selectTab(3); v.openTx = "9f".repeat(32) },
+        function (v) { scene.narrowCheck("Activity"); v.selectTab(4) },
+        function (v) { scene.narrowCheck("Settings"); find(v, "passwordSheet", 0).open() },
+        function (v) { scene.sheetCheck("passwordSheet", true); find(v, "secretsSheet", 0).open() },
+        function (v) { v.secretKind = "mnemonic seed"; v.shownSecret = "word ".repeat(25).trim() },
+        function (v) { scene.sheetCheck("secretsSheet", true) },
+        // ---- a desktop's width again: dialogs in place, the menu a dropdown ----
+        function (v) { scene.width = 1280 },
+        function (v) {},
+        function (v) { scene.narrowCheck("Settings on a desktop"); find(v, "passwordSheet", 0).open() },
+        function (v) { scene.sheetCheck("passwordSheet", false); v.selectTab(2) },
+        function (v) { find(v, "addressMenu", 0).popupUnder(find(v, "addressPicker", 0)) },
+        function (v) {
+            var m = find(v, "addressMenu", 0)
+            expect("on a desktop the address menu drops down", [m.visible, m.sheet], [true, false])
+            m.close()
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) { v.openSheet("node") },
+        function (v) { scene.sheetCheck("nodeSheet", false) },
         // ---- Basecamp closing the tab destroys the open sheet without closing it ----
         function (v) {
             fake.unlockWallet = "asked-for"; fake.unlockRequest = "d9"
@@ -1008,6 +1236,49 @@ Item {
     property int dismisses: 0
     property int cancels: 0
     property int takes: 0
+
+    // ---- a phone's width ----
+    readonly property Item overlayItem: Overlay.overlay
+    // The outermost visible items under `top` whose right edge passes `limit`, or the right edge of a
+    // clipping or bordered box they sit in, and the texts that paint past their own box. A sideways
+    // scroller's content is its own.
+    function pastTheEdge(top, ref, limit) {
+        var out = []
+        function label(it) { return (it.objectName ? it.objectName + " " : "") + String(it).replace(/\(0x.*$/, "").replace(/_QMLTYPE_\d+/, "") }
+        function walk(it, lim, box, depth) {
+            if (!it || !it.visible || it.width <= 0 || it.opacity === 0 || depth > 60) return
+            // An empty plain item draws nothing.
+            if (String(it).indexOf("QQuickItem(") === 0 && it.children.length === 0) return
+            var right = it.mapToItem(ref, 0, 0).x + it.width
+            if (right > lim + 1) { out.push(label(it) + " to " + Math.round(right) + " past " + box + " at " + Math.round(lim)); return }
+            if (String(it).indexOf("ScrollBar") >= 0 || (it.flickableDirection !== undefined && it.flickableDirection === 1)) return
+            // A tab bar places its own tabs: Basecamp 0.4.0's shares its width out among them, later ones scroll.
+            if (String(it).indexOf("LogosTabBar") === 0) return
+            // A text whose box fits can still paint past it: neither wrapped nor elided, nor clipped.
+            if (it.elide !== undefined && it.cursorPosition === undefined && it.text !== "" && !it.clip
+                && it.elide === Text.ElideNone && it.contentWidth > it.width + 1) {
+                out.push(label(it) + " '" + String(it.text).slice(0, 40) + "' paints " + Math.round(it.contentWidth) + " in " + Math.round(it.width)); return
+            }
+            var bounded = it.clip === true || (it.border !== undefined && it.border.width > 0)
+            for (var i = 0; i < it.children.length; i++) walk(it.children[i], bounded ? Math.min(lim, right) : lim, bounded ? label(it) : box, depth + 1)
+        }
+        walk(top, limit, "the view", 0)
+        return out
+    }
+    function narrowCheck(what) {
+        var past = pastTheEdge(view.item, view.item, view.item.width)
+        if (past.length) bad.push(what + " at " + view.item.width + " px: " + past.join(", "))
+    }
+    // A dialog open now: a bottom sheet or not, and nothing of it past the view's edge. An open dialog
+    // sits in the window's overlay, so it is walked from its own item: title, body and buttons.
+    function sheetCheck(name, wantSheet) {
+        var d = find(view.item, name, 0)
+        if (!d) { bad.push("no " + name); return }
+        expect(name + (wantSheet ? " is a sheet at " : " is not a sheet at ") + view.item.width + " px", [d.visible, d.sheet], [true, wantSheet])
+        var past = pastTheEdge(d.contentItem.parent, view.item, view.item.width)
+        if (past.length) bad.push(name + " at " + view.item.width + " px: " + past.join(", "))
+        d.close()
+    }
     property int step: 0
     Timer {
         id: driver

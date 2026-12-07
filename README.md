@@ -140,13 +140,14 @@ that backend as its custodian and approver (open, create, restore, Use Tor for, 
 close…); a release that still names `monero_wallet_ui` refuses those calls as `not authorized`.
 
 `nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a restricted core module
-(`backend-module.mjs`), and `intents_module` delivers the four intents to it and the backend asks
-the two it uses (`intents.mjs`, with the fixture apps in `tests/fixtures/intent-probe`, which asks,
-and `tests/fixtures/intent-provider`, which answers). `nix flake check` checks that the backend
-takes deliveries and declares its intents, that the view makes no intent call (`intent-provider`),
-and the unlock requests' and the asks' bookkeeping without Qt (`unlock-book`, `ask-book`). Every
-request opens only just after a click in the asking app's screen (`--intents-attention
-interactive`), so the tests click as a person would.
+(`backend-module.mjs`), `intents_module` delivers the four intents to it and the backend asks the
+two it uses (`intents.mjs`, with the fixture apps in `tests/fixtures/intent-probe`, which asks, and
+`tests/fixtures/intent-provider`, which answers), and at a phone's width the Wallets screen and its
+sheets fit (`narrow-width.mjs`). `nix flake check` checks that the backend takes deliveries and
+declares its intents, that the view makes no intent call (`intent-provider`), and the unlock
+requests' and the asks' bookkeeping without Qt (`unlock-book`, `ask-book`). Every request opens
+only just after a click in the asking app's screen (`--intents-attention interactive`), so the
+tests click as a person would.
 
 The view reads the backend's state late, so a second press can reach a slot before its button
 hides: a second Review, Send or wallet action while the first is out starts nothing. A job
@@ -229,7 +230,8 @@ there is no "Use it" or "Connect to".
   Review is off; the backend refuses `prepare_send` with `waiting_for_tor` either way.
 
 `ci/states.qml` drives these states against a fake backend (CI Gate C), with the Qt that
-`flake.lock` pins through logos-nix. `doctests/assert_local_node.py` drives In Logos against a
+`flake.lock` pins through logos-nix, and then every open-wallet screen, sheet and the address menu at
+a phone's width. `doctests/assert_local_node.py` drives In Logos against a
 running `monerod_module`, and without it (`--absent`).
 
 ## QR
