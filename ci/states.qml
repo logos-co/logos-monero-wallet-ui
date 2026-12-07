@@ -1,27 +1,30 @@
 import QtQuick
+import QtQuick.Controls
 
 // Drives the view through its node and Tor states against a fake backend: the first-run choice, the
 // node sheet's own node or public sources, what Save stores for each, and an open wallet's route.
-// Also the intents other apps raise at it (monero.wallet.send, monero.wallet.review_send).
+// Also the intents other apps raise at it (monero.wallet.unlock, monero.accounts.manage,
+// monero.wallet.send, monero.wallet.review_send), as the backend hands them over from
+// intents_module, and the two it asks for itself. Then a phone's width:
+// every screen and sheet fits, the sheets and the address menu are bottom sheets, and on a desktop not.
 // Prints STATES-OK, or STATES-FAIL with the cases that disagree.
 Item {
     id: scene
     width: 1280; height: 900
 
-    // The host injects `logos`; the view finds this one by name up its context chain.
+    // The host injects `logos`; the view finds this one by name up its context chain. It has no
+    // request() or respond(): the backend asks and answers intents, and a call from the view is a
+    // TypeError.
     property QtObject logos: QtObject {
         signal viewModuleReadyChanged(string moduleName, bool isReady)
-        signal intentRequested(string requestId, string intent, var params, string requesterName)
-        property var requests: []
-        property var lastCallback: null
         function module(name) { return fake }
         function isViewModuleReady(name) { return true }
-        function request(intent, params, cb) { requests = requests.concat([{ intent: intent, params: params }]); lastCallback = cb }
-        // Every answer the view gave an intent, in order: { id, ok, result, error }.
-        property var responses: []
-        function respond(id, ok, result, error) { responses = responses.concat([{ id: id, ok: ok, result: result, error: error }]) }
-        function watch(reply, ok, err) { ok(reply) }
+        // A reply arrives at once, or, while scene.holdWatch, when releaseWatch() lets it.
+        function watch(reply, ok, err) { if (scene.holdWatch) scene.held.push(function () { ok(reply) }); else ok(reply) }
     }
+    property bool holdWatch: false
+    property var held: []
+    function releaseWatch() { var h = held; held = []; holdWatch = false; h.forEach(function (f) { f() }) }
 
     QtObject {
         id: fake
@@ -85,7 +88,9 @@ Item {
         function restoreFromSeed(n, p, s, h, l) {}
         function restoreFromKeys(n, p, a, v, s, h, l) {}
         function changePassword(o, n) {}
-        function revealSeed(p) { return "" }
+        // What a reveal answers: "" is a refusal.
+        property string secret: ""
+        function revealSeed(p) { return secret }
         function revealViewKey(p) { return "" }
         function closeWallet() {}
         function createSubaddress(l) {}
@@ -112,6 +117,32 @@ Item {
         }
         function addressValid(a) { return true }
         function formatXmr(a) { return a }
+        // What the backend holds of the intents intents_module delivered to it.
+        property string unlockWallet: ""
+        property string unlockRequest: ""
+        property string sendFillJson: ""
+        property string reviewJson: ""
+        signal unlockRequested(string wallet, string request)
+        signal unlockExpired(string request)
+        signal accountsManageRequested()
+        signal reviewRequested()
+        // Answers the request named, as the backend does; one it no longer holds stays as it is.
+        function dismissUnlock(request) {
+            note("dismissUnlock", [request])
+            if (request === unlockRequest) { unlockWallet = ""; unlockRequest = "" }
+        }
+        function takeSendFill() { note("takeSendFill", []); sendFillJson = "" }
+        // The backend's asks to other apps, as the tests answer them.
+        property string nodeAskJson: "{}"
+        property string torAskJson: "{}"
+        function askNodeConfigure(n) { note("askNodeConfigure", [n]) }
+        function askTorManage() { note("askTorManage", []) }
+        function settle(prop, n, state, error) {
+            var o = { n: n, state: state }
+            if (error) o.error = error
+            fake[prop] = JSON.stringify(o)
+        }
+        function count(name) { return calls.filter(function (c) { return c[0] === name }).length }
     }
 
     property var bad: []
@@ -161,17 +192,10 @@ Item {
     }
     function checks(prefix) { return ["identifying", "all", "none"].map(function (m) { return prop(prefix + m, "checked") }) }
     function tor(o) { fake.torUseJson = JSON.stringify(o) }
-    // Raise an intent as another app would, and read what the view answered it.
-    function raise(id, intent, params, by) { logos.intentRequested(id, intent, params, by || "muster") }
-    function answer(id) {
-        for (var i = logos.responses.length - 1; i >= 0; i--)
-            if (logos.responses[i].id === id) return [logos.responses[i].ok, logos.responses[i].error]
-        return "<no answer to " + id + ">"
-    }
-    function answerResult(id) {
-        for (var i = logos.responses.length - 1; i >= 0; i--)
-            if (logos.responses[i].id === id) return logos.responses[i].result
-        return null
+    // A send another app asked to fill in, as the backend holds it once it took it.
+    function fill(address, amount, by, network) {
+        fake.sendFillJson = JSON.stringify({ address: address, amount: amount, by: by || "muster_backend", at: Date.now(),
+                                             network: network || "stagenet" })
     }
     function walletOpen(extra) {
         var o = { state: "ready", wallet: "w", network: "stagenet", route: "direct", torUse: "none", connected: true }
@@ -224,7 +248,12 @@ Item {
             expect("fresh: identifying checked", checks("torUse_"), [true, false, false])
             expect("...and Recommended", shown("torUse_recommended_identifying"), true)
             expect("the button saves", prop("saveNodeButton", "text"), "Save")
+            scene.holdWatch = true
             click("saveNodeButton")
+        },
+        function (v) {
+            expect("while Save stores the mode, the sheet stays open", [shown("nodeSheet"), prop("nodeSheet", "closePolicy")], [true, Popup.NoAutoClose])
+            scene.releaseWatch()
         },
         function (v) {
             expect("Save stores the checked mode", fake.last("setTorUse"), ["setTorUse", "identifying"])
@@ -248,6 +277,13 @@ Item {
             expect("Save unchanged keeps all-Tor", fake.last("setTorUse"), ["setTorUse", "all"])
             expect("a refusal shows in the sheet", prop("nodeSetupNote", "text"), "Close your open accounts to change this.")
             expect("...which stays open", shown("nodeSheet"), true)
+        },
+        function (v) {
+            // In view where Save was pressed: the body, taller than the sheet, scrolled to the note.
+            var sheet = find(view.item, "nodeSheet", 0), note = find(view.item, "nodeSetupNote", 0)
+            var scroller = sheet.scrollViewItem, at = note.mapToItem(scroller, 0, 0).y
+            expect("...in view above Save, the body scrolled to it", [scroller.contentHeight > scroller.height + 1,
+                   at >= 0 && at + note.height <= scroller.height + 1], [true, true])
             fake.torUseReply = ""
             click("torUse_none")
         },
@@ -396,10 +432,14 @@ Item {
             var notes = findAll(find(view.item, "nodeSheet", 0), function (o) { return typeof o.text === "string" && o.text.indexOf("Benefits:") >= 0 })
             expect("one description of your own node", notes.length, 1)
             find(view.item, "publicManageTor", 0).activated("")
-            var asked = logos.requests[logos.requests.length - 1]
-            expect("Manage Tor raises tor.manage", asked ? asked.intent : "<none>", "tor.manage")
-            logos.lastCallback({ ok: false, error: "unavailable" })
+            expect("Manage Tor asks tor.manage, through the backend", fake.count("askTorManage"), 1)
+            fake.settle("torAskJson", 1, "waiting")
+            expect("...nothing said while it waits", prop("publicTorNote", "text"), "")
+            fake.settle("torAskJson", 1, "error", "unavailable")
             expect("...and says when the app is missing", prop("publicTorNote", "text"), "The Tor app is not installed.")
+            fake.settle("torAskJson", 2, "unknown")
+            expect("...or that it may still open when the ask got no answer", prop("publicTorNote", "text"),
+                   "The request got no answer: the Tor app may still open. If it doesn't, try again.")
             expect("picked for you, it stores the module's own node", v.nodeDraft(), { mode: "remote", source: "default", proxy: "" })
             expect("...the button is Done", prop("saveNodeButton", "text") + " " + prop("saveNodeButton", "enabled"), "Done true")
             click("saveNodeButton")
@@ -409,6 +449,7 @@ Item {
             v.openSheet("node")
         },
         function (v) {
+            expect("the sheet opened again starts with no Tor note", prop("publicTorNote", "text"), "")
             click("torUse_none")
         },
         function (v) {
@@ -423,12 +464,18 @@ Item {
                    "true The Monero Node app isn't running a node for stagenet on this computer.")
             expect("...where the node's own Tor is set", prop("ownNodePeers", "text").indexOf("Monero Node app") > 0, true)
             click("manageLocalNodeButton")
-            var asked = logos.requests[logos.requests.length - 1]
-            expect("Open Monero Node raises monero.node.configure", asked ? asked.intent + " " + asked.params.network : "<none>",
-                   "monero.node.configure stagenet")
-            logos.lastCallback({ ok: false, error: "unavailable" })
-            expect("...and says when the app is missing", shown("nodeIntentNote") && prop("nodeIntentNote", "text"), "The Monero node app is not installed.")
-            v.nodeIntentNote = ""
+            expect("Open Monero Node asks monero.node.configure for the network shown", fake.last("askNodeConfigure"), ["askNodeConfigure", "stagenet"])
+            fake.settle("nodeAskJson", 1, "cancelled", "cancelled")
+            expect("...nothing said when the person cancelled", shown("nodeIntentNote"), false)
+            fake.settle("nodeAskJson", 2, "refused", "failed")
+            expect("...says when intents_module refused it", shown("nodeIntentNote") && prop("nodeIntentNote", "text"), "That request did not go through (failed).")
+            fake.settle("nodeAskJson", 3, "error", "unavailable")
+            expect("...and when the app is missing", shown("nodeIntentNote") && prop("nodeIntentNote", "text"), "The Monero node app is not installed.")
+            fake.settle("nodeAskJson", 4, "unknown")
+            expect("...and when the ask got no answer, that the app may still open", shown("nodeIntentNote") && prop("nodeIntentNote", "text"),
+                   "The request got no answer: the Monero node app may still open. If it doesn't, try again.")
+            fake.settle("nodeAskJson", 5, "ok")
+            expect("...and nothing once it went through", shown("nodeIntentNote"), false)
             expect("no address yet: no route, no Tor", shown("ownRouteLine") + " " + shown("ownTorSwitch") + " " + shown("ownBuiltInTor"), "false false false")
             expect("...and nothing to save", prop("saveNodeButton", "enabled"), false)
             setText("ownAddressField", "http://192.168.1.4:18081")
@@ -601,8 +648,7 @@ Item {
                 local: { state: "running", txProxy: "on", txProxyWaiting: true }, sends: { localSends: "servers", sendNode: {} } })
         },
         function (v) {
-            var asked = logos.requests[logos.requests.length - 1]
-            expect("...the button opens the Monero Node app", asked ? asked.intent : "<none>", "monero.node.configure")
+            expect("...the button opens the Monero Node app", fake.last("askNodeConfigure"), ["askNodeConfigure", "stagenet"])
             expect("sends through a public node: no notice", shown("nodeHoldsSendsNotice"), false)
             fake.nodeHealthJson = JSON.stringify({ reachable: true, height: 10, mode: "local", local: { state: "running", txProxy: "on", txProxyWaiting: false } })
         },
@@ -648,8 +694,9 @@ Item {
             v.openSheet("node")
         },
         function (v) {
-            var sv = find(view.item, "nodeScroll", 0), form = find(view.item, "walletsNodePage", 0)
-            expect("a short window: the Node sheet scrolls", sv ? sv.effectiveScrollBarWidth > 0 : "<no nodeScroll>", true)
+            var sheet = find(view.item, "nodeSheet", 0), form = find(view.item, "walletsNodePage", 0)
+            var sv = sheet ? sheet.scrollViewItem : null
+            expect("a short window: the Node sheet scrolls", sv ? sv.effectiveScrollBarWidth > 0 : "<no nodeSheet>", true)
             expect("...and its bar leaves the form clear",
                    sv && form ? Math.round(form.mapToItem(sv, form.width, 0).x) <= sv.width - sv.effectiveScrollBarWidth : "<none>", true)
             v.closeSheets()
@@ -727,6 +774,64 @@ Item {
             fake.lastError = "open: something old"
             v.openWalletNamed("test")
         },
+        // ---- a job whose result never arrives ----
+        function (v) {
+            v.sheetJobBudgetMs = 60
+            setText("openPasswordField", "x")
+            click("openButton")
+        },
+        function (v) {
+            expect("a running job holds its sheet", [v.sheetJob, prop("openWalletSheet", "closePolicy")], ["open", Popup.NoAutoClose])
+        },
+        function (v) {},
+        function (v) {},
+        function (v) {
+            expect("...until past its budget: then it can close, and says the outcome isn't known",
+                   [v.sheetJob, prop("openWalletSheet", "closePolicy"), shown("openWalletSheet"), prop("openSheetError", "text")],
+                   ["", Popup.CloseOnEscape | Popup.CloseOnPressOutside, true,
+                    "The wallet backend did not answer, so this may have been done. Check before trying again."])
+            fake.lastJobJson = JSON.stringify({ n: 1, jobId: "j-late", kind: "open", state: "done", error: "" })
+        },
+        function (v) {
+            expect("...and a result after that still settles it", shown("openWalletSheet"), false)
+            v.sheetJobBudgetMs = 120000
+            v.openWalletNamed("test")
+        },
+        function (v) {
+            setText("openPasswordField", "x")
+            click("openButton")
+        },
+        function (v) {
+            fake.lastJobJson = JSON.stringify({ n: 2, jobId: "b1", kind: "open", state: "failed", error: "invalid password" })
+        },
+        function (v) {
+            expect("an open that fails says so on its sheet", prop("openSheetError", "text"), "Wrong password. Try again.")
+            setText("openPasswordField", "y")
+            click("openButton")
+        },
+        function (v) {
+            expect("another open waits", v.sheetJob, "open")
+            v.ready = false
+        },
+        function (v) {
+            expect("the backend's connection changing ends the wait too", [v.sheetJob, prop("openSheetError", "text")],
+                   ["", "The wallet backend did not answer, so this may have been done. Check before trying again."])
+            v.ready = true
+        },
+        function (v) {
+            // The backend's last settle comes back with its connection: the failed open before this one.
+            expect("...and the settle from before this open, back with the connection, doesn't end it",
+                   [shown("openWalletSheet"), prop("openSheetError", "text"), v.lateSheetJob],
+                   [true, "The wallet backend did not answer, so this may have been done. Check before trying again.", "open"])
+            fake.lastJobJson = JSON.stringify({ n: 3, jobId: "b1", kind: "open", state: "done", error: "" })
+        },
+        function (v) {
+            expect("...while this open's own settle does, under a job id used before", shown("openWalletSheet"), false)
+        },
+        function (v) {
+            fake.lastError = "open: something old"
+            v.openWalletNamed("test")
+        },
         function (v) {
             expect("a sheet hides the page's error line", shown("errorLine"), false)
             fake.lastError = ""
@@ -737,16 +842,18 @@ Item {
             expect("Open waits in its sheet", [shown("openWalletSheet"), v.sheetJob, prop("openButton", "text")], [true, "open", "Opening…"])
             expect("...keeping what was typed, locked, so the field doesn't flash empty",
                    [prop("openPasswordField", "text"), prop("openPasswordField", "enabled")], ["nope", false])
-            fake.lastJobJson = JSON.stringify({ kind: "open", state: "failed", error: "invalid password" })
+            expect("...and Escape or a press outside doesn't close it while it opens", prop("openWalletSheet", "closePolicy"), Popup.NoAutoClose)
+            fake.lastJobJson = JSON.stringify({ n: 4, kind: "open", state: "failed", error: "invalid password" })
         },
         function (v) {
             expect("...and shows the failure there, in words", [shown("openWalletSheet"), prop("openSheetError", "text"), v.sheetJob],
                    [true, "Wrong password. Try again.", ""])
             expect("...and the failed password is cleared to retype", [prop("openPasswordField", "text"), prop("openPasswordField", "enabled")], ["", true])
+            expect("...and it closes as before", prop("openWalletSheet", "closePolicy"), Popup.CloseOnEscape | Popup.CloseOnPressOutside)
             click("openButton")
         },
         function (v) {
-            fake.lastJobJson = JSON.stringify({ kind: "open", state: "done", error: "" })
+            fake.lastJobJson = JSON.stringify({ n: 5, kind: "open", state: "done", error: "" })
         },
         function (v) {
             expect("a job that succeeds closes its sheet", [shown("openWalletSheet"), v.sheetError], [false, ""])
@@ -767,7 +874,53 @@ Item {
         },
         function (v) {
             expect("a wrong password says so in the sheet", [prop("secretsError", "text"), v.shownSecret], ["Wrong password. Try again.", ""])
+            // A reply that comes after the sheet closed shows nothing, there or in the next sheet.
+            fake.secret = "abandon ability able"
+            scene.holdWatch = true
+            setText("revealPasswordField", "right")
+            click("revealSeedButton")
+            find(v, "secretsSheet", 0).close()
+            scene.releaseWatch()
+        },
+        function (v) {
+            expect("a reveal answered after its sheet closed shows nothing", [v.shownSecret, shown("secretsSheet")], ["", false])
+            click("secretsOpen")
+        },
+        function (v) {
+            scene.holdWatch = true
+            setText("revealPasswordField", "right")
+            click("revealSeedButton")
+            find(v, "secretsSheet", 0).close()
+            find(v, "secretsSheet", 0).open()
+        },
+        function (v) {
+            scene.releaseWatch()
+            expect("...nor in the sheet opened again before it came", [v.shownSecret, shown("secretsSheet")], ["", true])
+            scene.holdWatch = true
+            setText("revealPasswordField", "right")
+            click("revealSeedButton")
+            walletOpen({ wallet: "another" })
+            scene.releaseWatch()
+        },
+        function (v) {
+            expect("...nor for another wallet", v.shownSecret, "")
+            walletOpen()
+        },
+        function (v) {
+            click("secretsOpen")
+        },
+        function (v) {
+            setText("revealPasswordField", "right")
+            click("revealSeedButton")
+        },
+        function (v) {
+            expect("a reply in time shows", v.shownSecret, "abandon ability able")
+            fake.secret = ""
             v.closeSheets()
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", route: "tor", connected: true, synchronized: true })
+            v.selectTab(4)
+        },
+        function (v) {
             click("changePasswordOpen")
         },
         function (v) {
@@ -783,56 +936,37 @@ Item {
             expect("no forgetWallet in the backend: no Forget offered", v.canForget, false)
             fake.statusJson = JSON.stringify({ state: "no_wallet" })
         },
-        // ---- monero.wallet.send: another app fills the Send tab ----
+        // ---- monero.wallet.send: the backend took it, the view fills the Send tab ----
         function (v) {
             setText("sendAddressField", ""); setText("sendAmountField", "")
-            raise("ws1", "monero.wallet.send", { address: null, amount: "0.0005" })
-            raise("ws2", "monero.wallet.send", { address: payTo, amount: 0.0005 })
-            raise("ws3", "monero.wallet.send", { address: payTo, amount: "0.0000000000001" })
-            raise("ws4", "monero.wallet.send", { address: payTo, amount: "0.000" })
-            raise("ws5", "monero.wallet.send", { address: payTo + " x", amount: "1" })
-            raise("ws6", "monero.wallet.send", { address: payTo, amount: "0.0005" })
+            fill(payTo, "0.0005")
         },
         function (v) {
-            expect("send: a null address, a number, 13 places, zero, whitespace are bad requests",
-                   ["ws1", "ws2", "ws3", "ws4", "ws5"].map(answer), [[false, "bad_request"], [false, "bad_request"],
-                   [false, "bad_request"], [false, "bad_request"], [false, "bad_request"]])
-            expect("send with no wallet open: ok on arrival, held", [answer("ws6"), !!v.pendingSend], [[true, ""], true])
+            expect("with no wallet open: held, and taken off the backend", [!!v.pendingSend, fake.sendFillJson], [true, ""])
             expect("...nothing filled yet", prop("sendAddressField", "text"), "")
             walletOpen()
         },
         function (v) {
             expect("a wallet opens: the held fill lands in Send", [v.page, prop("sendAddressField", "text"), prop("sendAmountField", "text")],
                    [1, payTo, "0.0005"])
-            expect("...saying who filled it", [shown("sendFilledBy"), prop("sendFilledBy", "message").indexOf("Filled in by muster.") === 0], [true, true])
+            expect("...saying who filled it", [shown("sendFilledBy"), prop("sendFilledBy", "message").indexOf("Filled in by muster_backend.") === 0], [true, true])
             expect("...and nothing was sent", fake.last("prepareSend"), null)
             setText("sendAmountField", "0.0006")
         },
         function (v) {
             expect("typing over a filled field takes the attribution away", shown("sendFilledBy"), false)
-            fake.sendRequestId = "s1"
-            raise("ws7", "monero.wallet.send", { address: payTo, amount: "0.1" })
+            fill(payTo, "0.2")
         },
         function (v) {
-            expect("a send on screen: busy, and not overwritten", [answer("ws7"), prop("sendAmountField", "text")], [[false, "busy"], "0.0006"])
-            fake.sendRequestId = ""
-            walletOpen({ watchOnly: true })
-        },
-        function (v) {
-            raise("ws8", "monero.wallet.send", { address: payTo, amount: "0.1" })
-            expect("a view-only wallet is refused", answer("ws8"), [false, "view-only wallet"])
-            walletOpen()
-        },
-        function (v) {
-            raise("ws9", "monero.wallet.send", { address: payTo, amount: "0.2" })
-            expect("with a wallet open: filled at once, typing replaced", [answer("ws9"), prop("sendAmountField", "text"), shown("sendFilledBy")],
-                   [[true, ""], "0.2", true])
+            expect("with a wallet open: filled at once, typing replaced", [prop("sendAmountField", "text"), shown("sendFilledBy")], ["0.2", true])
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         },
         function (v) {
             expect("the wallet closes: the fill goes with it", [prop("sendAddressField", "text"), prop("sendAmountField", "text"), v.filledBy],
                    ["", "", ""])
-            raise("ws10", "monero.wallet.send", { address: payTo, amount: "0.3" })
+            fill(payTo, "0.3")
+        },
+        function (v) {
             v.pendingSend.at -= 11 * 60 * 1000
             walletOpen()
         },
@@ -841,7 +975,9 @@ Item {
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         },
         function (v) {
-            raise("ws11", "monero.wallet.send", { address: payTo, amount: "0.4" })
+            fill(payTo, "0.4")
+        },
+        function (v) {
             fake.networksJson = JSON.stringify({ networks: ["mainnet", "stagenet"], active: "mainnet" })
         },
         function (v) {
@@ -849,105 +985,300 @@ Item {
             fake.networksJson = JSON.stringify({ networks: ["mainnet", "stagenet"], active: "stagenet" })
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         },
-        // ---- monero.wallet.review_send: another module hands over a send it prepared ----
+        // ---- monero.wallet.review_send: the backend adopted a send another module prepared ----
         function (v) {
-            raise("rv1", "monero.wallet.review_send", { requestId: "s9" })
-            expect("review: no wallet open", answer("rv1"), [false, "no wallet open"])
             walletOpen()
         },
         function (v) {
             setText("sendAddressField", "mine"); setText("sendAmountField", "1")
-            raise("rv2", "monero.wallet.review_send", { requestId: 7 })
-            fake.reviewAdopts = false
-            raise("rv3", "monero.wallet.review_send", { requestId: "s9" })
-            expect("review: a non-string id is a bad request, an unknown one is refused",
-                   [answer("rv2"), answer("rv3")], [[false, "bad_request"], [false, "unknown request"]])
-            fake.reviewAdopts = true
-            raise("rv3b", "monero.wallet.review_send", { requestId: "s2" }, "intruder")
-            expect("review: another module's send is refused", [answer("rv3b"), fake.sendRequestId], [[false, "not your request"], ""])
-            raise("rv4", "monero.wallet.review_send", { requestId: "s2" })
+            fake.reviewSend("s2", "muster")
+            fake.reviewJson = JSON.stringify({ requestId: "s2", requester: "muster_backend" })
+            v.selectTab(0)
+            fake.reviewRequested()
         },
         function (v) {
-            expect("...a refusal frees the slot: the next one is adopted", [v.reviewSendId, v.page, answer("rv4")], ["s2", 1, "<no answer to rv4>"])
+            expect("review: on the sheet in Send", [v.page, v.reviewingHandover], [1, true])
             expect("...the sheet names who prepared it, from the backend's record", [shown("reviewRequester"), prop("reviewRequester", "text").indexOf("Prepared by muster.") === 0],
                    [true, true])
             expect("...and the form is hidden", ["sendAddressField", "sendAmountField", "priorityRow", "reviewButton"].map(shown), [false, false, false, false])
             expect("...the sheet shows what is being approved", prop("previewAmount", "text"), "0.25 XMR")
-            raise("rv5", "monero.wallet.review_send", { requestId: "s3" })
-            expect("...a second one meanwhile is busy", answer("rv5"), [false, "busy"])
             sendState("sent", { txids: "ab12,cd34" })
         },
         function (v) {
-            expect("broadcast: answered with the txids string", [answer("rv4"), answerResult("rv4")], [[true, ""], { requestId: "s2", txids: "ab12,cd34" }])
             expect("...the sheet stays attributed until Done", [shown("reviewRequester"), shown("sendAddressField")], [true, false])
             click("sendDismissButton")
+            fake.reviewJson = ""
         },
         function (v) {
             expect("Done: the form is back, with what the person had typed", [shown("sendAddressField"), prop("sendAddressField", "text"),
                    prop("sendAmountField", "text"), shown("reviewRequester")], [true, "mine", "1", false])
-            raise("rv6", "monero.wallet.review_send", { requestId: "s3" })
-        },
-        function (v) {
-            click("sendDismissButton")   // Cancel, on a live send
-        },
-        function (v) {
-            expect("cancelled", [answer("rv6"), !!fake.last("cancelSend")], [[false, "cancelled"], true])
-            raise("rv7", "monero.wallet.review_send", { requestId: "s4" })
-            sendState("committing")
-        },
-        function (v) {
-            sendState("unknown", { error: "the wallet engine could not be reached" })
-        },
-        function (v) {
-            expect("an unknown outcome answers unknown", answer("rv7"), [false, "unknown"])
-            fake.dismissSend()
-        },
-        function (v) {
-            raise("rv8", "monero.wallet.review_send", { requestId: "s5" })
-            sendState("committing")
-        },
-        function (v) {
-            fake.sendError = "unknown requestId"
-        },
-        function (v) {
-            expect("the backend forgets a send mid-broadcast: unknown", answer("rv8"), [false, "unknown"])
-            fake.dismissSend()
-        },
-        function (v) {
-            raise("rv9", "monero.wallet.review_send", { requestId: "s6" })
-            fake.sendError = "unknown requestId"
-        },
-        function (v) {
-            expect("...before it: an error, not a hang", answer("rv9"), [false, "the wallet backend no longer knows this send"])
-            fake.dismissSend()
-        },
-        function (v) {
-            raise("rv10", "monero.wallet.review_send", { requestId: "s7" })
-            sendState("failed", { error: "preview expired" })
-        },
-        function (v) {
-            expect("a failure answers the backend's error", answer("rv10"), [false, "preview expired"])
-            fake.dismissSend()
-        },
-        function (v) {
-            raise("rv11", "monero.wallet.review_send", { requestId: "s8" })
-            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
-        },
-        function (v) {
-            expect("closing the wallet declines it", answer("rv11"), [false, "cancelled"])
-            fake.dismissSend()
-            walletOpen()
             fake.recordedRequester = ""
+            fake.reviewSend("s9", "someone")
+            fake.reviewJson = JSON.stringify({ requestId: "s9", requester: "someone" })
+            fake.reviewRequested()
         },
         function (v) {
-            raise("rv12", "monero.wallet.review_send", { requestId: "s9" }, "someone")
-            expect("an older backend records no requester: adopted, and said so", [v.reviewSendId,
-                   prop("reviewRequester", "text").indexOf("Sent here for review by someone.") === 0], ["s9", true])
+            expect("an older backend records no requester: said who handed it over", [v.reviewingHandover,
+                   prop("reviewRequester", "text").indexOf("Sent here for review by someone.") === 0], [true, true])
             click("sendDismissButton")
+            fake.reviewJson = ""
             fake.recordedRequester = "muster"
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        // ---- the same intents through intents_module: the backend answers, the view shows ----
+        function (v) {
+            fake.unlockWallet = "asked-for"; fake.unlockRequest = "d1"
+            fake.unlockRequested("asked-for", "d1")
+        },
+        function (v) {
+            expect("an unlock the backend holds opens the open sheet on that wallet", [prop("openWalletSheet", "opened"),
+                   prop("openWalletName", "text"), shown("unlockAskedLine"), v.unlockPending], [true, "asked-for", true, true])
+            find(v, "openWalletSheet", 0).close()
+        },
+        function (v) {
+            expect("closing it without an open tells the backend which request it showed, which answers cancelled",
+                   [fake.count("dismissUnlock"), fake.last("dismissUnlock")], [1, ["dismissUnlock", "d1"]])
+            expect("...and nothing waits any more", v.unlockPending, false)
+            fake.unlockWallet = "asked-for"; fake.unlockRequest = "d2"
+            fake.unlockRequested("asked-for", "d2")
+        },
+        function (v) {
+            expect("another unlock: the open sheet again", [prop("openWalletSheet", "opened"), v.backendUnlockRequest], [true, "d2"])
+            // intents_module gives up on it (10 minutes): the backend says so, then lets it go.
+            fake.unlockExpired("d2")
+            fake.unlockWallet = ""; fake.unlockRequest = ""
+        },
+        function (v) {
+            expect("an unlock intents_module gave up on leaves the screen", [prop("openWalletSheet", "visible"), v.unlockPending], [false, false])
+            fake.unlockWallet = "asked-for"; fake.unlockRequest = "d3"
+            fake.unlockRequested("asked-for", "d3")
+        },
+        function (v) {
+            v.sheetJob = "open"   // the person sent the open: that open answers it
+            fake.unlockExpired("d3")
+            fake.unlockWallet = ""; fake.unlockRequest = ""
+        },
+        function (v) {
+            expect("...but not while the open the person sent runs", prop("openWalletSheet", "visible"), true)
+            v.sheetJob = ""
+            find(v, "openWalletSheet", 0).close()
+            scene.takes = fake.count("takeSendFill")
+            fake.sendFillJson = JSON.stringify({ address: scene.payTo, amount: "0.5", by: "muster_backend", at: Date.now(), network: "stagenet" })
+        },
+        function (v) {
+            expect("a fill the backend took is held until a wallet opens, and taken off the backend",
+                   [!!v.pendingSend && v.pendingSend.address === scene.payTo, v.pendingSend && v.pendingSend.by, fake.count("takeSendFill") - scene.takes,
+                    fake.sendFillJson], [true, "muster_backend", 1, ""])
+            walletOpen()
+        },
+        function (v) {
+            expect("...then fills the Send tab, saying who asked", [v.page, prop("sendAddressField", "text"), prop("sendAmountField", "text"),
+                   shown("sendFilledBy"), prop("sendFilledBy", "message").indexOf("Filled in by muster_backend.") === 0],
+                   [1, scene.payTo, "0.5", true, true])
+            setText("sendAddressField", ""); setText("sendAmountField", "")
+            v.selectTab(0)
+            fake.accountsManageRequested()
+        },
+        function (v) {
+            expect("monero.accounts.manage from the backend shows Settings", v.page, 4)
+            fake.sendRequestId = "s20"
+            fake.sendStatusJson = JSON.stringify({ state: "previewed", preview: { destination: "5BBB", amountXmr: "0.25", feeXmr: "0.0001", totalXmr: "0.2501" } })
+            fake.reviewJson = JSON.stringify({ requestId: "s20", requester: "muster_backend" })
+            fake.reviewRequested()
+        },
+        function (v) {
+            expect("a send the backend took for review is on the sheet, attributed, the form hidden",
+                   [v.page, v.reviewingHandover, shown("sendRecipientCard"),
+                    prop("reviewRequester", "text").indexOf("Sent here for review by muster_backend.") === 0], [1, true, false, true])
+            scene.cancels = fake.count("cancelSend")
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) {
+            expect("closing the wallet declines a handed-over send still undecided", fake.count("cancelSend"), scene.cancels + 1)
+            fake.reviewJson = ""
+        },
+        // ---- a send monero_wallet_backend forgot (it started over) ----
+        function (v) {
+            walletOpen()
+            v.selectTab(1)
+            fake.sendError = "unknown requestId"
+        },
+        function (v) {
+            expect("a forgotten send still to be decided: the form back, saying nothing went out",
+                   [shown("sendAddressField"), prop("sendError", "text")],
+                   [true, "The wallet backend restarted, and this payment wasn't sent. Review it again."])
+            fake.sendError = ""
+            fake.sendRequestId = "s31"
+            fake.sendStatusJson = JSON.stringify({ state: "unknown", error: "unknown requestId" })
+        },
+        function (v) {
+            expect("a confirmed one: outcome unknown, in words", [shown("sendUnknownBanner"), prop("sendUnknownReason", "text")],
+                   [true, "The wallet backend restarted while sending it."])
+            fake.dismissSend()
+        },
+        // ---- text a node supplies, in a tooltip: plain ----
+        function (v) {
+            walletOpen({ meta: { label: "<b>bold</b>" } })
+            fake.nodeHealthJson = JSON.stringify({ reachable: false, error: "<img src=x><b>refused</b>" })
+        },
+        function (v) {
+            ["networkChipTip", "walletPillTip", "nodeSheetStatusTip"].forEach(function (n) {
+                var tip = find(v, n, 0)
+                expect(n + " is plain text", tip ? [tip.textFormat, tip.labelItem.textFormat] : "no " + n, [Text.PlainText, Text.PlainText])
+            })
+            expect("...the node's words as they came", prop("networkChipTip", "text").indexOf("<img src=x><b>refused</b>") >= 0, true)
+            fake.nodeHealthJson = "{}"
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        // ---- a phone's width: what the view gets in a 390 px window beside Basecamp's sidebar ----
+        // The Wallets screen and its sheets are checked in the app too (tests/narrow-width.mjs); the
+        // open wallet's screens need a wallet, which only this fake backend has.
+        function (v) {
+            tor({ torUse: "identifying", torUseChosen: true, existing: false })
+            fake.walletsJson = JSON.stringify([{ name: "a-wallet-with-a-long-name-for-the-shop-till", network: "stagenet",
+                                                 label: "The till on the corner of the street, and its float" }, { name: "watch", viewOnly: true }])
+            fake.lastError = "wallets: the wallet backend did not answer"
+            scene.width = 290
+        },
+        function (v) {},
+        function (v) { scene.narrowCheck("the Wallets screen"); fake.lastError = ""; v.openSheet("add") },
+        function (v) { scene.sheetCheck("addWalletSheet", true); v.openSheet("create") },
+        function (v) { scene.sheetCheck("createWalletSheet", true); v.openSheet("seed") },
+        function (v) { scene.sheetCheck("restoreSeedSheet", true); v.openSheet("keys") },
+        function (v) { scene.sheetCheck("restoreKeysSheet", true); fake.unlockRequest = "nw"; fake.unlockWallet = "a-wallet-with-a-long-name-for-the-shop-till"; v.openWalletNamed("a-wallet-with-a-long-name-for-the-shop-till") },
+        function (v) {
+            v.sheetJob = "open"
+            expect("on a phone a sheet whose job runs can't be dragged away", [prop("openWalletSheet", "sheet"), prop("openWalletSheet", "dragToClose")], [true, false])
+            v.sheetJob = ""
+            expect("...and can before", prop("openWalletSheet", "dragToClose"), true)
+        },
+        function (v) { scene.sheetCheck("openWalletSheet", true); fake.unlockWallet = ""; fake.unlockRequest = ""; v.forgetTarget = "watch"; find(v, "forgetSheet", 0).open() },
+        function (v) { scene.sheetCheck("forgetSheet", true); v.openSheet("node") },
+        function (v) { v.chooseNodeSource("own", "address"); setText("ownAddressField", "http://my-own-monero-node.example.org:18081") },
+        function (v) { scene.sheetCheck("nodeSheet", true); v.chooseNodeSource("public", "chosen"); v.openSheet("node") },
+        function (v) { scene.sheetCheck("nodeSheet", true) },
+        function (v) {
+            walletOpen({ walletHeight: 3312345, daemonHeight: 3312345, synchronized: true, meta: { label: "The till on the corner" } })
+            fake.balancesJson = JSON.stringify({ balance: "2000000000000", unlocked: "1000000000000", balanceXmr: "2.000000000000", unlockedXmr: "1.000000000000" })
+            fake.receiveJson = JSON.stringify({ address: scene.payTo, subaddresses: [{ index: 0, address: scene.payTo, label: "Primary account" },
+                { index: 1, address: "8" + "B".repeat(94), label: "muster:share for the summer trip" }, { index: 2, address: "8" + "C".repeat(94), label: "Alice, for the rent" }] })
+            fake.qrModulesJson = JSON.stringify({ size: 29, bits: "1".repeat(841) })
+            fake.historyJson = JSON.stringify({ rows: [
+                { direction: "in", amount: "1000000000000", amountXmr: "1.000000000000", feeXmr: "0", timestamp: 1764720000, confirmations: 5,
+                  height: 3312340, txid: "9f".repeat(32), subaddrIndex: 2 },
+                { direction: "out", amount: "0", amountXmr: "0.000000000000", feeXmr: "0.000029", timestamp: 1764520000, confirmations: 0,
+                  pending: true, txid: "ab".repeat(32), destinations: [{ address: scene.payTo }] } ] })
+            fake.sendRequestId = ""; fake.sendStatusJson = "{}"
+        },
+        function (v) {
+            scene.narrowCheck("Balance")
+            expect("the heights the chip's tooltip gives are in Settings too", prop("settingsNodeDetail", "text").indexOf("Block 3312345 of 3312345") === 0, true)
+            expect("...and the open wallet's description", prop("settingsWalletName", "text"), "w · The till on the corner")
+            v.selectTab(1); setText("sendAddressField", scene.payTo); setText("sendAmountField", "0.123456789012")
+        },
+        function (v) {
+            scene.narrowCheck("Send")
+            fake.sendRequestId = "s30"
+            fake.sendStatusJson = JSON.stringify({ state: "sent", txids: "1a".repeat(32),
+                                                   preview: { destination: scene.payTo, amountXmr: "0.25", feeXmr: "0.000031", totalXmr: "0.250031" } })
+        },
+        function (v) { scene.narrowCheck("Send, sent"); fake.dismissSend(); v.selectTab(2) },
+        function (v) { scene.narrowCheck("Receive"); setText("receiveAmountField", "0.5") },
+        function (v) {
+            scene.narrowCheck("Receive, an amount asked for")
+            setText("receiveAmountField", "")
+            scene.overlayItem.width = 360
+            find(v, "addressMenu", 0).popupUnder(find(v, "addressPicker", 0))
+        },
+        function (v) {
+            var m = find(v, "addressMenu", 0)
+            expect("in a phone-wide window the address menu is a sheet", [m.visible, m.sheet], [true, true])
+            m.close()
+            scene.overlayItem.width = scene.overlayItem.parent ? scene.overlayItem.parent.width : 1280
+            v.openSheet("addresses")
+        },
+        function (v) { v.labelIndex = 2; v.labelDraft = "Alice, for the rent" },
+        function (v) { scene.sheetCheck("manageAddressesSheet", true); v.selectTab(3); v.openTx = "9f".repeat(32) },
+        function (v) { scene.narrowCheck("Activity"); v.selectTab(4) },
+        function (v) { scene.narrowCheck("Settings"); find(v, "passwordSheet", 0).open() },
+        function (v) { scene.sheetCheck("passwordSheet", true); find(v, "secretsSheet", 0).open() },
+        function (v) { v.secretKind = "mnemonic seed"; v.shownSecret = "word ".repeat(25).trim() },
+        function (v) { scene.sheetCheck("secretsSheet", true) },
+        // ---- a desktop's width again: dialogs in place, the menu a dropdown ----
+        function (v) { scene.width = 1280 },
+        function (v) {},
+        function (v) { scene.narrowCheck("Settings on a desktop"); find(v, "passwordSheet", 0).open() },
+        function (v) { scene.sheetCheck("passwordSheet", false); v.selectTab(2) },
+        function (v) { find(v, "addressMenu", 0).popupUnder(find(v, "addressPicker", 0)) },
+        function (v) {
+            var m = find(v, "addressMenu", 0)
+            expect("on a desktop the address menu drops down", [m.visible, m.sheet], [true, false])
+            m.close()
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) { v.openSheet("node") },
+        function (v) { scene.sheetCheck("nodeSheet", false) },
+        // ---- Basecamp closing the tab destroys the open sheet without closing it ----
+        function (v) {
+            fake.unlockWallet = "asked-for"; fake.unlockRequest = "d9"
+            fake.unlockRequested("asked-for", "d9")
+        },
+        function (v) {
+            expect("an unlock on the open sheet", [prop("openWalletSheet", "opened"), v.backendUnlockRequest], [true, "d9"])
+            scene.dismisses = fake.count("dismissUnlock")
+            view.active = false
+        },
+        function (v) {
+            expect("the tab closing answers it, as Cancel does", [fake.count("dismissUnlock") - scene.dismisses, fake.last("dismissUnlock")],
+                   [1, ["dismissUnlock", "d9"]])
         }
     ]
+    property int dismisses: 0
+    property int cancels: 0
+    property int takes: 0
+
+    // ---- a phone's width ----
+    readonly property Item overlayItem: Overlay.overlay
+    // The outermost visible items under `top` whose right edge passes `limit`, or the right edge of a
+    // clipping or bordered box they sit in, and the texts that paint past their own box. A sideways
+    // scroller's content is its own.
+    function pastTheEdge(top, ref, limit) {
+        var out = []
+        function label(it) { return (it.objectName ? it.objectName + " " : "") + String(it).replace(/\(0x.*$/, "").replace(/_QMLTYPE_\d+/, "") }
+        function walk(it, lim, box, depth) {
+            if (!it || !it.visible || it.width <= 0 || it.opacity === 0 || depth > 60) return
+            // An empty plain item draws nothing.
+            if (String(it).indexOf("QQuickItem(") === 0 && it.children.length === 0) return
+            var right = it.mapToItem(ref, 0, 0).x + it.width
+            if (right > lim + 1) { out.push(label(it) + " to " + Math.round(right) + " past " + box + " at " + Math.round(lim)); return }
+            if (String(it).indexOf("ScrollBar") >= 0 || (it.flickableDirection !== undefined && it.flickableDirection === 1)) return
+            // A tab bar places its own tabs: Basecamp 0.4.0's shares its width out among them, later ones scroll.
+            if (String(it).indexOf("LogosTabBar") === 0) return
+            // A text whose box fits can still paint past it: neither wrapped nor elided, nor clipped.
+            if (it.elide !== undefined && it.cursorPosition === undefined && it.text !== "" && !it.clip
+                && it.elide === Text.ElideNone && it.contentWidth > it.width + 1) {
+                out.push(label(it) + " '" + String(it.text).slice(0, 40) + "' paints " + Math.round(it.contentWidth) + " in " + Math.round(it.width)); return
+            }
+            var bounded = it.clip === true || (it.border !== undefined && it.border.width > 0)
+            for (var i = 0; i < it.children.length; i++) walk(it.children[i], bounded ? Math.min(lim, right) : lim, bounded ? label(it) : box, depth + 1)
+        }
+        walk(top, limit, "the view", 0)
+        return out
+    }
+    function narrowCheck(what) {
+        var past = pastTheEdge(view.item, view.item, view.item.width)
+        if (past.length) bad.push(what + " at " + view.item.width + " px: " + past.join(", "))
+    }
+    // A dialog open now: a bottom sheet or not, and nothing of it past the view's edge. An open dialog
+    // sits in the window's overlay, so it is walked from its own item: title, body and buttons.
+    function sheetCheck(name, wantSheet) {
+        var d = find(view.item, name, 0)
+        if (!d) { bad.push("no " + name); return }
+        expect(name + (wantSheet ? " is a sheet at " : " is not a sheet at ") + view.item.width + " px", [d.visible, d.sheet], [true, wantSheet])
+        var past = pastTheEdge(d.contentItem.parent, view.item, view.item.width)
+        if (past.length) bad.push(name + " at " + view.item.width + " px: " + past.join(", "))
+        d.close()
+    }
     property int step: 0
     Timer {
         id: driver

@@ -1,0 +1,15 @@
+#include <QString>
+
+// Test fixture: answers the wallet's asks from deliver(), as tests/intents.mjs sets it.
+class MoneroIntentProvider
+{
+    // Every delivery, oldest first: [{ intent, params, requester, answered }]; answered is the
+    // error it was answered with, "" for ok, or null while it is held.
+    PROP(QString deliveredJson="[]" READONLY)
+
+    // How the next deliveries of an intent are answered: "" ok, "hold" to keep them until
+    // release(), or the error to answer with.
+    SLOT(void setAnswer(QString intent, QString error))
+    // Answers the held deliveries of an intent: "" ok, or the error.
+    SLOT(void release(QString intent, QString error))
+}

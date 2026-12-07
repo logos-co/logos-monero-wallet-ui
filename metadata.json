@@ -8,12 +8,16 @@
   "description": "The Monero wallet: balances, a reviewed send, receive addresses with a QR, activity, and the wallet management (create, restore, open, close, change password, show seed) every Monero wallet keeps in the same app. The password crosses as a SLOT argument only, never as a property.",
   "author": "Logos Core Team",
   "main": "monero_wallet_ui_plugin",
+  "backend": "module",
   "icon": "src/icons/monero_wallet.png",
   "view": "qml/MoneroWalletView.qml",
   "dependencies": [
     { "name": "monero_wallet_backend", "version": "~0.2.1" },
     { "name": "monero_wallet_core_module", "version": "~0.2.1" },
     { "name": "monero_node_module", "version": "~0.2.0" }
+  ],
+  "interface_dependencies": [
+    { "name": "intents", "file": "contracts/intents.lidl", "input": "logos-intents-module" }
   ],
   "provides": [
     {
@@ -56,7 +60,7 @@
           "name": "requestId",
           "type": "string",
           "required": true,
-          "description": "A send the requester itself prepared with monero_wallet_backend.prepare_send (the backend records who did), still preparing or previewed; the person reviews its preview here and decides. Answers {requestId, txids} (txids: the backend's string) once broadcast; otherwise cancelled, unknown, or the backend's error. Prepare it right before raising this (a preview expires after 120 s), and cancel_send it on any refusal: the backend holds one send in flight."
+          "description": "A send the requester itself prepared with monero_wallet_backend.prepare_send (the backend records who did), still preparing or previewed; the person reviews its preview here and decides. Answers ok with {requestId, txids} (txids: the backend's string) once broadcast; cancelled when the person cancels or dismisses it; failed otherwise, which includes a broadcast that may or may not have gone out. So failed is no proof nothing was sent: before preparing the payment again, ask monero_wallet_backend.send_status(requestId), and if it is unknown or no longer known, look for the payment in the wallet's history; never retry on failed alone. Prepare it right before raising this (a preview expires after 120 s), and cancel_send it on any refusal: the backend holds one send in flight."
         }
       ]
     }

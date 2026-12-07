@@ -41,7 +41,7 @@ The app **provides** four Monero capabilities so another app can reach this wall
 
 | intent | shape |
 |---|---|
-| `monero.wallet.unlock` | `{ wallet }` — opens the password sheet for that wallet, answers when the open settles |
+| `monero.wallet.unlock` | `{ wallet }` — opens the password sheet for that wallet, answers when the open settles; a wrong password leaves it on the sheet to try again |
 | `monero.accounts.manage` | `handoff: true` — brings wallet management up and leaves the user here |
 | `monero.wallet.send` | `{ address, amount }`, `handoff: true` — fills the Send tab with that address and amount and shows it, under a line saying which app filled it. The person presses Review, checks and confirms here; the request itself sends nothing. Answers on arrival (see below) |
 | `monero.wallet.review_send` | `{ requestId }` — puts a send the requester prepared with `monero_wallet_backend.prepare_send` on the review sheet, saying which module prepared it. The person confirms or cancels here; the requester never confirms. Answers when the send settles (see below) |
@@ -52,22 +52,28 @@ The app **provides** four Monero capabilities so another app can reach this wall
 - **`bad_request`**: a missing or non-string param, an address that is empty, contains whitespace or is over 256
   characters, or an amount that fails the Send form's pattern or is zero. The address is checked against the
   active network when the person presses Review, by `prepare_send`.
-- **`view-only wallet`**: the open wallet cannot spend. **`busy`**: a send is on screen; it is never overwritten.
-  Address and amount typed but not yet reviewed *are* replaced.
+- **`failed`** when the open wallet cannot spend (view-only), or a send is on screen, which is never
+  overwritten; the reason is in the log. Address and amount typed but not yet reviewed *are* replaced.
 - **ok** otherwise. With no wallet open, the fill waits for one, but only for ten minutes and only on the network
   it arrived on; after that, or if the wallet that opens is view-only, it is dropped.
 - It is not published to the web (`"web"` is not set), so a `basecamp://` link cannot raise it.
 
 `monero.wallet.review_send` in detail:
 
-- **Answers**: `{ requestId, txids }` once broadcast (`txids` is the backend's string, as the sheet shows it);
-  `cancelled` when the person cancels, dismisses, or closes the wallet first; `unknown` when the broadcast may or
-  may not have gone out, so the requester never retries it blindly; otherwise the backend's error, such as
-  `preview expired`.
-- **Refusals**: `bad_request` (no `requestId` string), `no wallet open`, `busy` (a send is on the sheet, or another
-  hand-over is being adopted), `unknown request` (the backend does not know it, or it is no longer preparing or
-  previewed), `not your request` (the backend recorded another module as the one that prepared it: only that
-  module may hand it over).
+- **Answers**: ok with `{ requestId, txids }` once broadcast (`txids` is the backend's string, as the sheet shows
+  it); `cancelled` when the person cancels, dismisses, or closes the wallet first; `failed` otherwise, with the
+  reason in this app's log: the send failed (`preview expired`, …), the backend no longer knows it, or its
+  broadcast **may or may not have gone out**. Closing the app first cancels a send not yet confirmed at the
+  backend and answers `cancelled`, or `failed` if that cancel is refused or gets no answer; one confirmed is
+  answered as its status then reads: ok once sent, `failed` while it
+  may still go out. `intents_module` passes on only `cancelled`, `bad_request` and
+  `failed`, so `failed` is no proof that nothing was sent: before preparing the payment again, ask
+  `monero_wallet_backend.send_status(requestId)`, and if it is `unknown` or the backend no longer knows it, look
+  for the payment in the wallet's history. Never retry on `failed` alone, or the person may pay twice.
+- **Refusals**: `bad_request` (no `requestId` string); `failed` when no wallet is open, a send is on the sheet or
+  another hand-over is being adopted, the backend does not know the request (or it is no longer preparing or
+  previewed), or the backend recorded another module as the one that prepared it (only that module may hand it
+  over).
 - **The requester's side**: call `prepare_send` right before raising this, since a preview expires after 120 s,
   and call `cancel_send` on any refusal. The backend holds one send in flight, so an abandoned one blocks every
   send, this wallet's own included, until it expires.
@@ -83,6 +89,76 @@ intent would dispatch to itself anyway, and the shell raises a chooser for every
 It **uses** `monero.node.configure`: the node sheet's **Open Monero Node…** hands off to the
 app that runs the local node (`monerod_ui`). It also **uses** `tor.manage`: **Manage Tor…**, beside
 the Tor that comes with Logos, hands off to the Tor app.
+
+### Through intents_module
+
+Every intent goes through `intents_module` and this app's **backend**, `monero_wallet_ui_backend`;
+the view neither asks nor answers (`ci/no-qml-intents.sh`, run in CI, fails if it does).
+
+- The four it provides reach the backend's `deliver()`, which answers them and shows the person
+  what arrived through the view: the open sheet, the Send tab filled in, the send on the review
+  sheet. `intents_module` passes on only `cancelled`, `bad_request` and `failed`, so every other
+  refusal or outcome reaches the requester as `failed`, its reason in the log. Closing the open
+  sheet without opening, or Basecamp closing the app's tab, answers an unlock `cancelled`, and a
+  second unlock ends the first on screen. An unlock for the wallet whose open is already running
+  is answered by that open, and one whose open is running is not ended by a second. An open that
+  fails on a wrong password answers none of them: they go back on the sheet, which says to try
+  again; any other failed open answers them `failed`. One still on screen when `intents_module`
+  gives up on it (10 minutes) leaves the screen unanswered: the sheet closes, unless the person
+  already sent an open, which answers it. An answer whose call fails is sent again, three tries
+  in all; one `intents_module` refuses, as it no longer waits for that delivery, is logged and
+  dropped.
+- Unloading the backend answers every delivery it holds, once each: an unlock on screen `cancelled`,
+  as no open was sent for it; one waiting on an open `failed`, as nobody will hear how the open
+  went; a hand-over on the sheet as `review_send` says above. A send still to be decided, handed
+  over or the person's own, is cancelled at `monero_wallet_backend`, so it doesn't hold its one send
+  for the preview's 120 s. A delivery taken just before, or arriving while it unloads, is taken and
+  answered `cancelled`: `intents_module` ends a request only on its answer. Once the unload is done,
+  one is refused (`deliver()` answers `{"ok":false}`), as the host may tear the backend down before
+  its answer could go out. The unload is done once every delivery's answer has had its reply,
+  answers already on their way and their retries included (one try of 2 s each during the unload),
+  and nothing new starts meanwhile: no read, poll, job, send or ask.
+- The two it uses are asked by the backend (`askNodeConfigure`, `askTorManage`), each reported in
+  its `*AskJson` (`asking`, `waiting`, then `refused`, `unknown`, `ok`, `error` or `cancelled`); the
+  view says when one did not go through, or got no answer (`unknown`: intents_module may hold it,
+  so the other app may still open), and the local node is read again once the Monero Node app
+  answers.
+  Each is asked straight from the click on its button, so Basecamp, which opens a request only
+  just after a click in the asking app's screen, opens it. A newer ask withdraws the older, whose
+  late answer is dropped; one intents_module no longer knows, or held when it started over, ends
+  as `failed`; unloading the backend withdraws what is still open (`src/ask_book.*`, checked by
+  `nix flake check`: `ask-book`).
+
+Releases of `monerod_ui` and `tor_ui` that still answer only from their views don't answer this
+app, and an app that still asks this one from its view gets no answer: release them together.
+
+## Backend
+
+The backend runs as the core module `monero_wallet_ui_backend` (`"backend": "module"`), not in
+ui-host, and only this app's view and `intents_module` may call it. `monero_wallet_backend` takes
+that backend as its custodian and approver (open, create, restore, Use Tor for, broadcast,
+close…); a release that still names `monero_wallet_ui` refuses those calls as `not authorized`.
+
+`nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a restricted core module
+(`backend-module.mjs`), `intents_module` delivers the four intents to it and the backend asks the
+two it uses (`intents.mjs`, with the fixture apps in `tests/fixtures/intent-probe`, which asks, and
+`tests/fixtures/intent-provider`, which answers), and at a phone's width the Wallets screen and its
+sheets fit (`narrow-width.mjs`). `nix flake check` checks that the backend takes deliveries and
+declares its intents, that the view makes no intent call (`intent-provider`), and the unlock
+requests' and the asks' bookkeeping without Qt (`unlock-book`, `ask-book`). Every request opens
+only just after a click in the asking app's screen (`--intents-attention interactive`), so the
+tests click as a person would.
+
+The view reads the backend's state late, so a second press can reach a slot before its button
+hides: a second Review, Send or wallet action while the first is out starts nothing. A job
+`monero_wallet_backend` no longer knows ends as failed, and a send's status read with no reply
+is read again. A send it no longer knows (it started over) ends too: one the person confirmed
+with its outcome unknown, one still to be decided with the form back. `nix flake check` drives these slots, and each delivery through to its answer,
+against a fake `monero_wallet_backend` and `intents_module` (`backend`, `tests/backend`).
+
+`monero_node_module`'s flake publishes no `config`, so the runners (`nix run`, `.#ui-tests`,
+`.#ui-dev`, `.#ui-dev-portable`) hand Basecamp its `tor_module`, the portable build to the
+portable one (`nix flake check`: `runners`).
 
 ## Networks
 
@@ -154,7 +230,8 @@ there is no "Use it" or "Connect to".
   Review is off; the backend refuses `prepare_send` with `waiting_for_tor` either way.
 
 `ci/states.qml` drives these states against a fake backend (CI Gate C), with the Qt that
-`flake.lock` pins through logos-nix. `doctests/assert_local_node.py` drives In Logos against a
+`flake.lock` pins through logos-nix, and then every open-wallet screen, sheet and the address menu at
+a phone's width. `doctests/assert_local_node.py` drives In Logos against a
 running `monerod_module`, and without it (`--absent`).
 
 ## QR
